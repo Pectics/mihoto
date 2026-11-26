@@ -1,11 +1,11 @@
 [package]
 name = "mihoto"
 description = "Mihomo CLI client on Linux."
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 readme = "README.md"
 license = "MIT"
-authors = ["spencerwooo <spencer.woo@outlook.com>"]
+authors = ["Pectics <pectics@outlook.com>", "spencerwooo <spencer.woo@outlook.com>"]
 homepage = "https://github.com/Pectics/mihoto"
 repository = "https://github.com/Pectics/mihoto"
 keywords = ["cli", "clash", "network", "linux", "mihomo"]
