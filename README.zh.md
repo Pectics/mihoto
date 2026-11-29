@@ -43,6 +43,9 @@ Mihoto 负责系统级 Mihomo 安装的完整生命周期，从第一次下载�
 
 ### 1. 安装 Mihoto
 
+安装脚本使用 `jq` 从 GitHub 发布元数据读取压缩包的 SHA-256 摘要。若缺少 `jq`，
+脚本会通过 APT、DNF 或 pacman 安装；其他系统请先安装 `jq`。
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh
 ```
@@ -82,16 +85,24 @@ HTTP/SOCKS 混合代理监听端口为 **7890**。远程服务器的访问方式
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh \
-  | sudo sh -s -- --version v0.1.0
+  | sudo sh -s -- --version v0.1.1
 ```
 
-`--mirror` 可为压缩包下载设置代理，但验证仍以 GitHub 发布元数据和 `SHA256SUMS` 为准。
-安装失败或中断时，原有程序保持不变。
+#### 通过镜像安装
+
+无法直接访问 GitHub 时，可另行获取 `install.sh` 后运行：
+
+```sh
+sudo sh ./install.sh --mirror https://your-mirror.example
+```
+
+发布元数据和压缩包都通过指定镜像下载。镜像需支持代理 `api.github.com` 和 `github.com`，
+安装器不会回退到直连。安装失败或中断时，原有程序保持不变。
 
 #### 使用发行压缩包
 
-从 [Releases](https://github.com/Pectics/mihoto/releases/latest) 下载适合目标平台的压缩包和
-`SHA256SUMS`。安装前请参阅[更新与验证](#更新与验证)。
+从 [Releases](https://github.com/Pectics/mihoto/releases/latest) 下载适合目标平台的压缩包。
+安装前请参阅[更新与验证](#更新与验证)。
 
 #### 从源码编译
 
@@ -252,24 +263,21 @@ Mihomo 内核更新会先运行暂存程序并校验当前配置，再替换内�
 恢复旧内核、文件权限和原服务状态。若文件恢复失败，错误信息会给出保留的备份路径，
 供手动恢复。
 
-自升级按语义化版本选择更新的稳定版，默认忽略预发布版本。升级过程会验证 `SHA256SUMS`、
-校验压缩包、对暂存的可执行文件进行冒烟测试，再原子替换管理器程序。
+自升级按语义化版本选择更新的稳定版，默认忽略预发布版本。升级时使用 GitHub 发布元数据中的
+SHA-256 摘要校验压缩包，对暂存的可执行文件进行冒烟测试，再原子替换管理器程序。
 升级失败时，当前程序保持不变。
 
 <details>
 <summary><strong>验证下载的发行压缩包</strong></summary>
 
-每次发布都提供四个目标平台的压缩包、`SHA256SUMS`，以及 GitHub 构建证明和来源记录。
-在存放已下载压缩包和校验文件的目录中运行：
+每次发布都提供带有 GitHub 构建证明的四个目标平台压缩包。验证下载的压缩包时运行：
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify mihoto-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+gh attestation verify mihoto-v0.1.1-x86_64-unknown-linux-gnu.tar.gz \
   --repo Pectics/mihoto
 ```
 
 将示例压缩包名称替换为实际下载的版本和目标平台。
-校验命令只验证已下载的文件，无需下载全部四个压缩包。
 
 </details>
 

@@ -21,7 +21,7 @@ for required in \
 	'not supported' \
 	'not migrated automatically' \
 	'uninstall --purge' \
-	'SHA256SUMS' \
+	'SHA-256 digest' \
 	'attestation' \
 	'--version <semver>'; do
 	grep -Fqi -- "$required" README.md

@@ -45,6 +45,10 @@ for architecture and host requirements.
 
 ### 1. Install Mihoto
 
+The installer uses `jq` to read the archive's SHA-256 digest from GitHub release
+metadata. If `jq` is missing, the installer uses APT, DNF, or pacman to install
+it from your system repositories. On other systems, install `jq` beforehand.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh
 ```
@@ -88,16 +92,25 @@ Use `--version <semver>` for a specific stable release or release candidate:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh \
-  | sudo sh -s -- --version v0.1.0
+  | sudo sh -s -- --version v0.1.1
 ```
 
-`--mirror` may proxy archive downloads. GitHub release metadata and `SHA256SUMS`
-remain the verification source. A failed or interrupted install leaves the
-previous binary untouched.
+#### Install through a mirror
+
+If you cannot reach GitHub directly, obtain `install.sh` separately and run:
+
+```sh
+sudo sh ./install.sh --mirror https://your-mirror.example
+```
+
+The mirror must proxy both `api.github.com` and `github.com` URLs without
+redirecting you back to GitHub. The installer sends both requests through the
+specified mirror and does not fall back to direct requests. A failed or
+interrupted install leaves the previous binary untouched.
 
 #### Use a release archive
 
-Download the archive for your target and `SHA256SUMS` from
+Download the archive for your target from
 [Releases](https://github.com/Pectics/mihoto/releases/latest).
 See [release verification](#updates-and-verification) before installing it.
 
@@ -282,25 +295,23 @@ core, its permissions, and the prior service state. If restoring the file fails,
 the error reports the retained backup path for manual recovery.
 
 Self-upgrade selects a newer stable semantic version and ignores pre-releases by
-default. It verifies `SHA256SUMS`, validates the archive, smoke-tests the staged
-executable, and atomically replaces the manager binary. A failed upgrade leaves
-the current binary unchanged.
+default. It verifies the archive against its SHA-256 digest from the GitHub
+release metadata, validates the archive, smoke-tests the staged executable, and
+atomically replaces the manager binary. A failed upgrade leaves the current
+binary unchanged.
 
 <details>
 <summary><strong>Verify a downloaded release archive</strong></summary>
 
-Each release provides four target archives, `SHA256SUMS`, and a GitHub build
-attestation/provenance record. In the directory containing your downloaded archive
-and checksum file, run:
+Each release provides four target archives with GitHub build attestations.
+To verify a downloaded archive, run:
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify mihoto-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+gh attestation verify mihoto-v0.1.1-x86_64-unknown-linux-gnu.tar.gz \
   --repo Pectics/mihoto
 ```
 
 Replace the example archive name with your downloaded version and target.
-The checksum command verifies downloaded files without requiring all four archives.
 
 </details>
 
