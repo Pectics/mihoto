@@ -36,15 +36,12 @@ main() {
 		esac
 	done
 
-	need_cmd awk
 	need_cmd cp
 	need_cmd grep
-	need_cmd head
 	need_cmd id
 	need_cmd mkdir
 	need_cmd mktemp
 	need_cmd mv
-	need_cmd sed
 	need_cmd sha256sum
 	need_cmd tar
 
@@ -75,8 +72,10 @@ main() {
 	else
 		metadata_url="$API_BASE/releases/latest"
 	fi
+	ensure_jq
 	download_file "$metadata_url" "$tmp_dir/release.json"
-	metadata_tag=$(extract_tag_name "$tmp_dir/release.json")
+	metadata_tag=$(jq -er '.tag_name | strings' "$tmp_dir/release.json") ||
+		err 'release metadata did not contain a valid tag_name'
 	validate_release_tag "$metadata_tag"
 	if [ -n "$requested_version" ] && [ "$metadata_tag" != "$tag" ]; then
 		err "release metadata tag $metadata_tag does not match requested $tag"
@@ -84,16 +83,9 @@ main() {
 	tag="$metadata_tag"
 
 	asset="mihoto-$tag-$arch.tar.gz"
-	checksums_url="$DOWNLOAD_BASE/$tag/SHA256SUMS"
-	download_file "$checksums_url" "$tmp_dir/SHA256SUMS"
-	expected_sha=$(checksum_for "$tmp_dir/SHA256SUMS" "$asset")
-
-	asset_url="$DOWNLOAD_BASE/$tag/$asset"
-	if [ -n "$mirror" ]; then
-		asset_url="${mirror%/}/$asset_url"
-	fi
+	expected_sha=$(release_asset_sha256 "$tmp_dir/release.json" "$asset")
 	archive="$tmp_dir/$asset"
-	download_file "$asset_url" "$archive"
+	download_file "$DOWNLOAD_BASE/$tag/$asset" "$archive"
 	verify_checksum "$expected_sha" "$archive"
 
 	if [ "$(tar -tzf "$archive")" != 'mihoto' ]; then
@@ -123,9 +115,26 @@ usage() {
 Usage: install.sh [--version <semver>] [--mirror <url>]
 
 Installs the latest stable Mihoto release by default. Use --version for a
-specific stable or RC release. Release metadata and SHA256SUMS always come
-from GitHub; --mirror only proxies the archive transfer.
+specific stable or RC release. Installs jq with apt-get, dnf, or pacman if needed.
+Use --mirror to proxy both the GitHub API and archive requests.
 EOF
+}
+
+ensure_jq() {
+	check_cmd jq && return 0
+
+	echo 'Installing jq to read GitHub release metadata...'
+	if check_cmd apt-get; then
+		ensure apt-get update
+		DEBIAN_FRONTEND=noninteractive ensure apt-get install -y jq
+	elif check_cmd dnf; then
+		ensure dnf install -y jq
+	elif check_cmd pacman; then
+		ensure pacman -S --noconfirm --needed jq
+	else
+		err 'jq is required; install it with your system package manager and try again'
+	fi
+	need_cmd jq
 }
 
 install_dir() {
@@ -179,20 +188,20 @@ normalize_version() {
 }
 
 validate_release_tag() {
+	case "$1" in
+		*[!v0-9.rc-]*) err "invalid Mihoto release version: $1" ;;
+	esac
 	if ! printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'; then
 		err "invalid Mihoto release version: $1"
 	fi
 }
 
-extract_tag_name() {
-	tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1)
-	[ -n "$tag" ] || err "release metadata did not contain tag_name"
-	printf '%s\n' "$tag"
-}
-
 download_file() {
 	url=$1
 	destination=$2
+	if [ -n "$mirror" ]; then
+		url="${mirror%/}/$url"
+	fi
 	case "$downloader" in
 		curl)
 			curl -sSfL --output "$destination" "$url" || err "failed to download $url"
@@ -203,14 +212,20 @@ download_file() {
 	esac
 }
 
-checksum_for() {
-	checksums=$1
+release_asset_sha256() {
+	metadata=$1
 	asset=$2
-	match_count=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { count += 1; checksum = $1 } END { print count + 0 }' "$checksums")
-	[ "$match_count" -eq 1 ] || err "SHA256SUMS must contain exactly one checksum for $asset"
-	checksum=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1 }' "$checksums")
+	digest=$(jq -er --arg asset "$asset" '
+		[.assets[]? | select(.name == $asset)]
+		| select(length == 1)
+		| .[0].digest | strings
+	' "$metadata") || err "release metadata must contain exactly one asset with a digest for $asset"
+	case "$digest" in
+		sha256:*) checksum=${digest#sha256:} ;;
+		*) err "expected a SHA-256 digest for $asset" ;;
+	esac
 	case "$checksum" in
-		'' | *[!0123456789abcdefABCDEF]*) err "invalid SHA-256 for $asset" ;;
+		*[!0123456789abcdefABCDEF]*) err "invalid SHA-256 for $asset" ;;
 	esac
 	[ "${#checksum}" -eq 64 ] || err "invalid SHA-256 length for $asset"
 	printf '%s\n' "$checksum"
