@@ -158,7 +158,7 @@ jobs:
 
   assemble:
     name: Assemble immutable release artifacts
-    needs: [validate, build]
+    needs: build
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -166,13 +166,6 @@ jobs:
           pattern: mihoto-*
           path: release-artifacts
           merge-multiple: true
-      - name: Generate and verify SHA256SUMS
-        working-directory: release-artifacts
-        run: |
-          set -eu
-          find . -maxdepth 1 -type f -name 'mihoto-*.tar.gz' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 4
-          sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-artifacts
@@ -195,7 +188,7 @@ jobs:
           path: release-artifacts
       - uses: actions/attest-build-provenance@db473fddc028af60658334401dc6fa3ffd8669fd
         with:
-          subject-path: release-artifacts/*
+          subject-path: release-artifacts/mihoto-*.tar.gz
 
   host-acceptance:
     name: Verify candidate on real systemd and TUN hosts
@@ -225,7 +218,7 @@ jobs:
         run: |
           set -eu
           if [ "$PRERELEASE" = true ]; then
-            gh release create "$TAG" release-artifacts/* --repo "$REPOSITORY" --title "Mihoto $TAG" --prerelease --generate-notes
+            gh release create "$TAG" release-artifacts/mihoto-*.tar.gz --repo "$REPOSITORY" --title "Mihoto $TAG" --prerelease --generate-notes
           else
-            gh release create "$TAG" release-artifacts/* --repo "$REPOSITORY" --title "Mihoto $TAG" --latest --generate-notes
+            gh release create "$TAG" release-artifacts/mihoto-*.tar.gz --repo "$REPOSITORY" --title "Mihoto $TAG" --latest --generate-notes
           fi

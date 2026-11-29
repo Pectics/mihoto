@@ -28,7 +28,8 @@ for required in \
 	'contents: write' \
 	'attestations: write' \
 	'id-token: write' \
-	'SHA256SUMS' \
+	'subject-path: release-artifacts/mihoto-*.tar.gz' \
+	'gh release create "$TAG" release-artifacts/mihoto-*.tar.gz' \
 	'attest-build-provenance' \
 	'libgcc-s1-arm64-cross' \
 	'host-acceptance:' \
