@@ -29,7 +29,7 @@ done
 
 grep -Fq 'command_requires_root' src/cli/policy.rs
 grep -Fq 'Commands::Upgrade { check: true' src/cli/policy.rs
-grep -Fq 'SHA256SUMS' src/infrastructure/upgrade.rs
+grep -Fq 'asset_sha256' src/infrastructure/upgrade.rs
 grep -Fq 'atomic_replace' src/infrastructure/upgrade.rs
 scripts/check-system-scope.sh
 scripts/check-release-workflow.sh

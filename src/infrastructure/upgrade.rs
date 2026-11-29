@@ -16,7 +16,6 @@ use tar::Archive;
 use tempfile::{NamedTempFile, TempDir};
 
 const API_BASE: &str = "https://api.github.com/repos/Pectics/mihoto";
-const CHECKSUMS_NAME: &str = "SHA256SUMS";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,6 +30,7 @@ struct Release {
 struct ReleaseAsset {
     name: String,
     browser_download_url: String,
+    digest: Option<String>,
 }
 
 /// Perform an upgrade from a verified stable GitHub release.
@@ -133,15 +133,9 @@ fn parse_release_version(tag: &str) -> Result<Version> {
 async fn install_release(client: &Client, release: &Release, target: &str) -> Result<()> {
     let archive_name = format!("mihoto-{}-{target}.tar.gz", release.tag_name);
     let archive_asset = find_asset(release, &archive_name)?;
-    let checksums_asset = find_asset(release, CHECKSUMS_NAME)?;
-
-    let checksums = download_asset(client, checksums_asset).await?;
-    let expected_checksum = checksum_for_asset(
-        std::str::from_utf8(&checksums).context("SHA256SUMS is not UTF-8")?,
-        &archive_name,
-    )?;
+    let expected_checksum = asset_sha256(archive_asset)?;
     let archive = download_asset(client, archive_asset).await?;
-    verify_checksum(&expected_checksum, &archive)?;
+    verify_checksum(expected_checksum, &archive)?;
 
     let extracted = TempDir::new().context("failed to create upgrade staging directory")?;
     let candidate = extract_binary(&archive, extracted.path())?;
@@ -171,29 +165,21 @@ async fn download_asset(client: &Client, asset: &ReleaseAsset) -> Result<Vec<u8>
         .with_context(|| format!("failed to read {}", asset.name))
 }
 
-fn checksum_for_asset(checksums: &str, asset_name: &str) -> Result<String> {
-    let matches = checksums
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let checksum = fields.next()?;
-            let name = fields.next()?.trim_start_matches('*');
-            (name == asset_name).then_some(checksum)
-        })
-        .collect::<Vec<_>>();
-    if matches.len() != 1 {
-        bail!("SHA256SUMS must contain exactly one checksum for {asset_name}");
-    }
-    let checksum = matches[0];
+fn asset_sha256(asset: &ReleaseAsset) -> Result<&str> {
+    let checksum = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .with_context(|| format!("release asset {} has no SHA-256 digest", asset.name))?;
     if checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        bail!("SHA256SUMS contains an invalid checksum for {asset_name}");
+        bail!("release asset {} has an invalid SHA-256 digest", asset.name);
     }
-    Ok(checksum.to_ascii_lowercase())
+    Ok(checksum)
 }
 
 fn verify_checksum(expected: &str, archive: &[u8]) -> Result<()> {
     let actual = format!("{:x}", Sha256::digest(archive));
-    if actual != expected {
+    if !actual.eq_ignore_ascii_case(expected) {
         bail!("release archive checksum verification failed");
     }
     Ok(())
@@ -304,23 +290,11 @@ mod tests {
         assert_eq!(latest_stable(&releases).unwrap().tag_name, "v1.0.1");
     }
 
-    #[test]
-    fn checksum_lookup_requires_one_exact_asset_match() {
-        let sums = concat!(
-			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  mihoto-v1.0.0-x86_64-unknown-linux-gnu.tar.gz\n",
-			"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  mihoto-v1.0.0-aarch64-unknown-linux-gnu.tar.gz\n",
-		);
-        assert_eq!(
-            checksum_for_asset(sums, "mihoto-v1.0.0-x86_64-unknown-linux-gnu.tar.gz").unwrap(),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        );
-        assert!(checksum_for_asset(sums, "mihoto-v1.0.0").is_err());
-    }
-
     fn asset(name: &str, url: &str) -> ReleaseAsset {
         ReleaseAsset {
             name: name.to_string(),
             browser_download_url: url.to_string(),
+            digest: None,
         }
     }
 
@@ -349,32 +323,39 @@ mod tests {
     }
 
     #[test]
-    fn asset_and_checksum_validation_cover_exact_matching_rules() {
+    fn release_asset_lookup_matches_the_exact_name() {
         let mut release = release("v1.0.0", false, false);
-        release.assets = vec![asset("binary", "https://example.com/binary")];
+        release.assets = vec![
+            asset("binary.other", "https://example.com/other"),
+            asset("binary", "https://example.com/binary"),
+        ];
         assert_eq!(find_asset(&release, "binary").unwrap().name, "binary");
-        assert!(find_asset(&release, "missing").is_err());
+        assert!(find_asset(&release, "bin").is_err());
+    }
 
-        let uppercase = format!("{} *binary\n", "A".repeat(64));
-        assert_eq!(
-            checksum_for_asset(&uppercase, "binary").unwrap(),
-            "a".repeat(64)
-        );
-        for sums in [
-            format!("{}  binary\n{}  binary\n", "a".repeat(64), "b".repeat(64)),
-            "abc  binary\n".to_string(),
-            format!("{}  binary\n", "z".repeat(64)),
+    #[test]
+    fn asset_sha256_requires_a_valid_digest() {
+        let mut asset = asset("binary", "https://example.com/binary");
+        for digest in [
+            None,
+            Some(format!("sha512:{}", "a".repeat(64))),
+            Some("sha256:abc".into()),
+            Some(format!("sha256:{}", "z".repeat(64))),
         ] {
-            assert!(checksum_for_asset(&sums, "binary").is_err());
+            asset.digest = digest;
+            assert!(asset_sha256(&asset).is_err());
         }
     }
 
     #[test]
     fn checksum_verification_accepts_only_the_exact_archive_digest() {
         let body = b"release archive";
-        let checksum = format!("{:x}", Sha256::digest(body));
-        verify_checksum(&checksum, body).unwrap();
-        assert!(verify_checksum(&"0".repeat(64), body).is_err());
+        let checksum = format!("{:X}", Sha256::digest(body));
+        let mut asset = asset("binary", "https://example.com/binary");
+        asset.digest = Some(format!("sha256:{checksum}"));
+        let expected = asset_sha256(&asset).unwrap();
+        verify_checksum(expected, body).unwrap();
+        assert!(verify_checksum(expected, b"changed archive").is_err());
     }
 
     #[test]
