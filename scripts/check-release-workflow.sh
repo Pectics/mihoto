@@ -31,9 +31,10 @@ for required in \
 	'SHA256SUMS' \
 	'attest-build-provenance' \
 	'libgcc-s1-arm64-cross' \
-	'host-acceptance' \
+	'host-acceptance:' \
+	'if: ${{ false }}' \
 	'uses: ./.github/workflows/real-host.yml' \
-	'needs: [validate, quality, assemble, attest, host-acceptance]' \
+	'needs: [validate, quality, assemble, attest]' \
 	"github.event_name == 'push'" \
 	'github.event.inputs.tag' \
 	'--repo "$REPOSITORY"' \

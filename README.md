@@ -259,7 +259,12 @@ native or virtualized aarch64 systemd/TUN host. Containers without the required
 privileges, non-systemd Linux, Android, BSD, macOS, and Windows are not supported.
 
 Versioning starts at **0.1.0**. The package version is updated when preparing a release.
-Releases require automated checks and real x86_64 and aarch64 systemd/TUN acceptance.
+Releases still require automated checks. Real systemd/TUN acceptance is temporarily
+disabled in Release while self-hosted runners are being set up; the
+[Real host acceptance workflow](.github/workflows/real-host.yml) remains available
+for manual runs. Once the x86_64 and aarch64 runners are ready, remove the
+`if: ${{ false }}` condition from `host-acceptance` and restore it to the
+`release` job's `needs` in [the Release workflow](.github/workflows/release.yml).
 
 ## Updates and verification
 
