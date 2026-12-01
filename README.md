@@ -1,12 +1,27 @@
-# mihoto
+<h1 align="center">mihoto</h1>
 
-[![CI](https://github.com/Pectics/mihoto/actions/workflows/ci.yml/badge.svg)](https://github.com/Pectics/mihoto/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Pectics/mihoto)](https://github.com/Pectics/mihoto/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+<p align="center">
+  <a href="https://github.com/Pectics/mihoto/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Pectics/mihoto/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/Pectics/mihoto/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Pectics/mihoto"></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="https://github.com/Pectics/mihoto/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/Pectics/mihoto"></a>
+  <a href="https://github.com/Pectics/mihoto/pulls"><img alt="Open pull requests" src="https://img.shields.io/github/issues-pr/Pectics/mihoto"></a>
+  <a href="https://github.com/Pectics/mihoto/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Pectics/mihoto"></a>
+</p>
 
-Mihomo CLI client and system service manager for systemd Linux.
+<p align="center">Mihomo CLI client and system service manager for systemd Linux.</p>
 
-[Requirements](#requirements-and-support) · [Install](#install) · [Quickstart](#quickstart) · [Configuration](#configuration) · [Commands](#commands) · [Managed Files](#managed-files) · [How It Stays Safe](#how-it-stays-safe) · [Operations](#common-operations) · [Documentation](./docs/configuration.md)
+<p align="center">
+  <a href="#requirements-and-support">Requirements</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#configuration">Config</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#managed-files">Files</a> ·
+  <a href="#how-it-stays-safe">Safety</a> ·
+  <a href="#common-operations">Ops</a> ·
+  <a href="./docs/configuration.md">Docs</a>
+</p>
 
 `mihoto` automates the system-wide lifecycle of [Mihomo](https://github.com/MetaCubeX/mihomo) on Linux hosts:
 
@@ -286,6 +301,11 @@ cargo test --locked --all-targets
 cargo test --locked --all-targets --no-default-features
 scripts/check-product-contract.sh
 ```
+
+## Acknowledgments
+
+- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) provides the proxy core that mihoto manages.
+- [spencerwooo/mihoro](https://github.com/spencerwooo/mihoro) is the upstream CLI project from which mihoto was forked.
 
 ## License
 
