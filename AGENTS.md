@@ -74,9 +74,9 @@ processes, or terminal output.
 
 1. **Config override system**: merges local TOML overrides with remote YAML configs
    - `Config`: Main TOML config at `/etc/mihoto.toml`
-   - `MihomoConfig`: Mihomo-specific settings using `#[serde(default)]` extensively
-   - `MihomoYamlConfig`: Parses remote YAML with `#[serde(flatten)]` to preserve unrecognized fields
-   - Only mihomo_config fields are overridden; remote YAML fields pass through unchanged
+   - `MihomoConfig`: Optional typed overrides. `strict_config_keys` defaults to `true` and controls unknown keys under `[mihomo_config]`
+   - Explicit scalar and array overrides replace the corresponding YAML values
+   - Nested mappings merge recursively and omitted values retain the subscription settings
 
 2. **Systemctl builder**: method chaining for systemd commands
    ```rust

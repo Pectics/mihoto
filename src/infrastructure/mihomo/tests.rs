@@ -314,37 +314,70 @@ async fn updated_remote_config_is_private() {
 }
 
 #[tokio::test]
-async fn local_subscription_init_and_refresh_preserve_the_source_and_last_working_config() {
+async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.yaml");
-    let original = "mixed-port: 1\ntun:\n  enable: true\nrules:\n  - MATCH,DIRECT\n";
+    let original = "mixed-port: 1\nrules:\n  - MATCH,DIRECT\n";
     fs::write(&source, original).unwrap();
     let binary = fake_mihomo(dir.path(), 0);
-    let mihoto = Mihoto::from_config(Config {
-        config_url: reqwest::Url::from_file_path(&source).unwrap().to_string(),
-        mihomo_binary_path: binary.display().to_string(),
-        mihomo_config_root: dir.path().display().to_string(),
-        ..Config::default()
-    });
+    let core_root = dir.path().join("core");
+    let config_path = dir.path().join("mihoto.toml");
+    fs::write(
+        &config_path,
+        format!(
+            "config_url = {:?}\nmihomo_binary_path = {:?}\nmihomo_config_root = {:?}\n\
+             strict_config_keys = false\n\
+             [mihomo_config.tun]\nenable = true\nstack = \"system\"\nauto_route = true\nauto_rout = false\n",
+            reqwest::Url::from_file_path(&source).unwrap().as_str(),
+            binary,
+            core_root,
+        ),
+    )
+    .unwrap();
+    let mihoto = Mihoto::new(config_path.to_str().unwrap()).unwrap();
+    let systemctl = fake_systemctl(dir.path(), 0);
+    let config_yaml = core_root.join("config.yaml");
+    let effective = || fs::read_to_string(&config_yaml).unwrap();
+
+    fs::create_dir(&core_root).unwrap();
+    fs::write(&config_yaml, original).unwrap();
+    mihoto
+        .apply_with_program(&systemctl, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    let value: serde_yaml::Value = serde_yaml::from_str(&effective()).unwrap();
+    assert_eq!(value["tun"]["enable"], true);
+    assert_eq!(value["tun"]["stack"], "system");
+    assert_eq!(value["tun"]["auto-route"], true);
+    assert_eq!(value["tun"]["auto-rout"], false);
+
+    fs::remove_file(&config_yaml).unwrap();
     let client = Client::new();
     mihoto.ensure_remote_config(&client, false).await.unwrap();
-    let effective = || fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap();
     let value: serde_yaml::Value = serde_yaml::from_str(&effective()).unwrap();
-    assert_eq!(value["mixed-port"], 7890);
+    assert_eq!(value["mixed-port"], 1);
     assert_eq!(value["tun"]["enable"], true);
+    assert_eq!(value["tun"]["auto-rout"], false);
     assert_eq!(fs::read_to_string(&source).unwrap(), original);
 
-    let updated = original.replace("enable: true", "enable: false");
+    let updated = "mixed-port: 2\ntun:\n  enable: false\n  device: subscription-device\nrules:\n  - MATCH,DIRECT\n";
     // Base64 input uses the same decoding path as HTTP subscriptions.
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let encoded = STANDARD.encode(&updated);
+    let encoded = STANDARD.encode(updated);
     fs::write(&source, &encoded).unwrap();
-    mihoto.update_config(&client).await.unwrap();
+    mihoto
+        .update_config_and_restart_with_program(&client, &systemctl, std::time::Duration::ZERO)
+        .await
+        .unwrap();
     let working = effective();
     let value: serde_yaml::Value = serde_yaml::from_str(&working).unwrap();
-    assert_eq!(value["tun"]["enable"], false);
-    assert_eq!(value["mixed-port"], 7890);
+    assert_eq!(value["tun"]["enable"], true);
+    assert_eq!(value["tun"]["auto-rout"], false);
+    assert_eq!(value["tun"]["device"], "subscription-device");
+    assert_eq!(value["mixed-port"], 2);
     assert_eq!(fs::read_to_string(&source).unwrap(), encoded);
+    let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
+    assert_eq!(calls.matches("restart mihomo.service").count(), 2);
 
     fs::write(&source, "port: [").unwrap();
     assert!(mihoto.update_config(&client).await.is_err());

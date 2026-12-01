@@ -74,9 +74,9 @@ mihoto status
 mihoto timer status
 ```
 
-With the default configuration, open **[the local dashboard](http://127.0.0.1:9090/ui/)**
-on the host running Mihoto. The mixed HTTP/SOCKS proxy listens on port **7890**.
-For a remote server, see [dashboard access](#dashboards).
+The subscription determines the proxy ports and controller unless you set local
+overrides. The [configuration example](#configuration) sets the mixed HTTP/SOCKS
+proxy to port **7890** and enables the local dashboard on port **9090**.
 
 > [!TIP]
 > Successful initialization also configures subscription refreshes every **12 hours**
@@ -158,14 +158,15 @@ to select a different manager configuration.
 local preferences.** Edit `/etc/mihoto.toml`; Mihoto generates the final
 `/etc/mihomo/config.yaml` for the core.
 
-The following is a minimal example. Replace the subscription URL with your own;
-omitted settings use Mihoto's defaults.
+Replace the subscription URL with your own. Mihomo fields you omit from
+`[mihomo_config]` keep their values from the subscription.
 
 ```toml
 config_url = "https://example.com/your-mihomo-subscription.yaml"
 ui = "metacubexd"
 mihomo_channel = "stable"
 auto_update_interval = 12
+strict_config_keys = true
 
 [mihomo_config]
 mixed_port = 7890
@@ -173,6 +174,7 @@ allow_lan = false
 mode = "rule"
 log_level = "info"
 external_controller = "127.0.0.1:9090"
+external_ui = "ui"
 ```
 
 After editing:
@@ -181,9 +183,10 @@ After editing:
 sudo mihoto apply
 ```
 
-If you change `config_url`, run `sudo mihoto update` to fetch the new
-subscription. If you change `ui`, run `sudo mihoto update --ui` to download the
-selected dashboard assets.
+Run `sudo mihoto update --config` after changing `config_url` or removing an
+override whose value you want to restore from the subscription. `apply` merges
+overrides into the installed YAML. If you change `ui`, run
+`sudo mihoto update --ui` to download the selected dashboard assets.
 
 `config_url` accepts HTTP(S) subscriptions and local file URLs. The former name
 `remote_config_url` is automatically renamed when `init`, `update`, or `apply`
@@ -219,10 +222,17 @@ flowchart LR
     D --> E[Apply and check service health]
 ```
 
-The `[mihomo_config]` settings, including their defaults, override the corresponding
-YAML fields. Unmanaged fields such as `tun`, `dns`, `proxies`, `proxy-groups`,
-`rules`, and other extension fields pass through unchanged. The
-[configuration model](src/domain/config.rs) lists all managed fields and defaults.
+Explicit TOML scalars and arrays replace the corresponding YAML values. Tables
+merge recursively, so setting `tun.enable` retains the subscription's other TUN
+settings. With the default `strict_config_keys = true`, Mihoto reports unknown
+keys under `[mihomo_config]`.
+
+Set `strict_config_keys = false` at the top level to use Mihomo settings that
+Mihoto has yet to model. Put each setting in its usual `[mihomo_config]` table.
+The same key conversion applies in both modes, so `auto_rout` becomes
+`auto-rout`. Mihoto still checks types for known fields and checks its own
+top-level options in both modes.
+See the [configuration support matrix](docs/mihomo-config-support.md).
 
 ### Dashboards
 
@@ -235,8 +245,10 @@ Set the top-level `ui` field in `/etc/mihoto.toml`:
 | Yacd-meta | `"yacd-meta"` |
 | Custom dashboard archive | `"custom:https://example.com/dashboard.tar.gz"` |
 
-Mihomo serves the installed assets at **[http://127.0.0.1:9090/ui/](http://127.0.0.1:9090/ui/)**
-with the default controller settings. To access a remote host's dashboard, forward
+Mihoto uses the local `mihomo_config.external_ui` as the asset install directory.
+With the example settings, Mihomo serves the assets at
+**[http://127.0.0.1:9090/ui/](http://127.0.0.1:9090/ui/)**.
+To access a remote host's dashboard, forward
 the controller port over SSH, replacing `user@your-server` with your SSH destination:
 
 ```sh
@@ -249,13 +261,24 @@ protected by a `secret` in `[mihomo_config]`.
 
 ### TUN and DNS
 
-TUN is a supported use case. The system service runs as root with `CAP_NET_ADMIN`
-and `CAP_NET_RAW`. Supply a working `tun` and `dns` configuration, including the
-required TUN DNS hijack settings, in your subscription YAML.
+Set TUN and DNS options in `/etc/mihoto.toml` and run `sudo mihoto apply`.
+For example, this adds TUN and DNS when the subscription omits them.
 
-Profiles exported by GUI clients may omit the DNS and TUN settings those clients
-inject at runtime. Such profiles need those settings added before they can serve
-as standalone Mihomo configurations.
+```toml
+[mihomo_config.tun]
+enable = true
+stack = "system"
+auto_route = true
+auto_detect_interface = true
+dns_hijack = ["any:53"]
+
+[mihomo_config.dns]
+enable = true
+enhanced_mode = "fake-ip"
+nameserver = ["1.1.1.1"]
+```
+
+Use `ip tuntap show` to check for the interface.
 
 ## Supported systems
 

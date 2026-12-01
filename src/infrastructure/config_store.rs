@@ -1,4 +1,5 @@
-use crate::domain::config::{merge_mihomo_override, validate_config, Config, MihomoConfig};
+use crate::domain::config::{validate_config, Config};
+use crate::domain::mihomo_config::{merge_mihomo_override, MihomoConfig};
 use crate::infrastructure::filesystem::create_parent_dir;
 
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
@@ -6,6 +7,20 @@ use std::{collections::BTreeMap, fs, io::Write, path::Path};
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
 use tempfile::NamedTempFile;
+
+const OVERRIDE_EXAMPLES: &str = r#"
+# Omitted Mihomo settings come from the subscription.
+#
+# [mihomo_config.tun]
+# enable = true
+# stack = "mixed"
+# auto_route = true
+# auto_detect_interface = true
+#
+# [mihomo_config.dns]
+# enable = true
+# enhanced_mode = "fake-ip"
+"#;
 
 /// Load the manager configuration and atomically migrate legacy field names.
 /// Required values may be absent during interactive initialization.
@@ -16,7 +31,7 @@ pub fn load_config(path: &str) -> Result<Option<Config>> {
     }
     let raw = fs::read_to_string(config_path)?;
     // Reject malformed, unknown, or conflicting fields before changing the file.
-    let config = toml::from_str(&raw)?;
+    let config = Config::from_toml(&raw)?;
     if let Some(migrated) = migrate_config_url(&raw)? {
         // Keep symlinks intact by replacing the file they refer to.
         let target = fs::canonicalize(config_path)?;
@@ -51,7 +66,8 @@ fn migrate_config_url(raw: &str) -> Result<Option<String>> {
 
 /// Persist the manager configuration atomically with private permissions.
 pub fn write_config(config: &Config, path: &Path) -> Result<()> {
-    let serialized = toml::to_string(config)?;
+    let mut serialized = config.to_toml()?;
+    serialized.push_str(OVERRIDE_EXAMPLES);
     write_config_contents(&serialized, path)
 }
 
@@ -107,6 +123,13 @@ pub fn apply_mihomo_override(path: &str, override_config: &MihomoConfig) -> Resu
     Ok(true)
 }
 
+pub(crate) fn read_effective_mihomo_config(config_root: &str) -> Result<serde_yaml::Value> {
+    let raw = fs::read_to_string(Path::new(config_root).join("config.yaml"))?;
+    let mut config: serde_yaml::Value = serde_yaml::from_str(&raw)?;
+    config.apply_merge()?;
+    Ok(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,11 +146,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("mihoto.toml");
             let raw = format!(
-                "# 订阅 remote_config_url\r\nauto_update_interval=0\r\n {old}\t= 'file:///tmp/remote_config_url.yaml' # keep\r\n\r\n[mihomo_config]\r\nsecret = 'remote_config_url'\r\nmixed_port=7890\r\n"
+                "# 订阅 remote_config_url\r\nauto_update_interval=0\r\nstrict_config_keys=false\r\n {old}\t= 'file:///tmp/remote_config_url.yaml' # keep\r\n\r\n[mihomo_config]\r\nsecret = 'remote_config_url'\r\nmixed_port=7890\r\n\r\n[mihomo_config.tun]\r\nauto_rout=true\r\n"
             );
             fs::write(&path, &raw).unwrap();
             let config = parse_config(path.to_str().unwrap()).unwrap();
             assert_eq!(config.config_url, "file:///tmp/remote_config_url.yaml");
+            assert!(!config.strict_config_keys);
             let expected = raw.replacen(&format!(" {old}\t="), &format!(" {new}\t="), 1);
             assert_eq!(fs::read_to_string(&path).unwrap(), expected);
             let metadata = fs::metadata(&path).unwrap();
@@ -149,6 +173,10 @@ mod tests {
             ("remote_config_url=123\n", false),
             (
                 "remote_config_url='file:///tmp/source.yaml'\nunknown=1\n",
+                false,
+            ),
+            (
+                "remote_config_url='file:///tmp/source.yaml'\n[mihomo_config.tun]\nauto_rout=true\n",
                 false,
             ),
             (
@@ -201,20 +229,13 @@ mod tests {
     }
 
     #[test]
-    fn file_override_preserves_unmanaged_values() {
+    fn omitted_overrides_preserve_the_subscription_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        fs::write(
-            &path,
-            "tun:\n  enable: true\n  stack: system\nrules:\n  - MATCH,DIRECT\n",
-        )
-        .unwrap();
-        assert!(apply_mihomo_override(path.to_str().unwrap(), &MihomoConfig::default()).unwrap());
-        let value: serde_yaml::Value =
-            serde_yaml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(value["tun"]["enable"], true);
-        assert_eq!(value["tun"]["stack"], "system");
-        assert_eq!(value["rules"][0], "MATCH,DIRECT");
+        let subscription = "tun:\n  enable: true\n  stack: system\nrules:\n  - MATCH,DIRECT\n";
+        fs::write(&path, subscription).unwrap();
+        assert!(!apply_mihomo_override(path.to_str().unwrap(), &MihomoConfig::default()).unwrap());
+        assert_eq!(fs::read_to_string(path).unwrap(), subscription);
     }
 
     #[test]
@@ -259,17 +280,15 @@ mod tests {
     fn unchanged_and_malformed_yaml_are_never_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        let defaults = MihomoConfig::default();
-        let current = merge_mihomo_override("rules: []\n", &defaults)
-            .unwrap()
-            .unwrap();
-        fs::write(&path, &current).unwrap();
-        assert!(!apply_mihomo_override(path.to_str().unwrap(), &defaults).unwrap());
+        let overrides = toml::from_str("[tun]\nenable = true").unwrap();
+        let current = "# keep comment\ntun: { enable: true }\nrules: []\n";
+        fs::write(&path, current).unwrap();
+        assert!(!apply_mihomo_override(path.to_str().unwrap(), &overrides).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), current);
 
         let malformed = "port: [";
         fs::write(&path, malformed).unwrap();
-        assert!(apply_mihomo_override(path.to_str().unwrap(), &defaults).is_err());
+        assert!(apply_mihomo_override(path.to_str().unwrap(), &overrides).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), malformed);
     }
 }

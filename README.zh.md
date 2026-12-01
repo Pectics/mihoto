@@ -68,8 +68,7 @@ mihoto status
 mihoto timer status
 ```
 
-使用默认配置时，在运行 Mihoto 的主机上打开**[本地面板](http://127.0.0.1:9090/ui/)**。
-HTTP/SOCKS 混合代理监听端口为 **7890**。远程服务器的访问方式见 [Web 面板](#web-面板)。
+代理端口和控制器地址来自订阅，也可以本地覆盖。[配置示例](#配置说明)将混合代理设为 **7890**，将控制器设为 **9090**。远程服务器的访问方式见 [Web 面板](#web-面板)。
 
 > [!TIP]
 > 初始化成功后，默认还会配置每 **12 小时**刷新一次订阅。
@@ -145,13 +144,14 @@ sudo install -m 755 target/release/mihoto /usr/local/bin/mihoto
 **订阅提供路由配置，TOML 文件管理本地偏好。** 编辑 `/etc/mihoto.toml`，
 由 Mihoto 为内核生成最终的 `/etc/mihomo/config.yaml`。
 
-下面是一个最小配置示例。请替换为自己的订阅地址；省略的设置使用 Mihoto 默认值。
+请替换为自己的订阅地址。`[mihomo_config]` 中省略的字段保留订阅值。
 
 ```toml
 config_url = "https://example.com/your-mihomo-subscription.yaml"
 ui = "metacubexd"
 mihomo_channel = "stable"
 auto_update_interval = 12
+strict_config_keys = true
 
 [mihomo_config]
 mixed_port = 7890
@@ -159,6 +159,7 @@ allow_lan = false
 mode = "rule"
 log_level = "info"
 external_controller = "127.0.0.1:9090"
+external_ui = "ui"
 ```
 
 编辑后运行：
@@ -167,8 +168,7 @@ external_controller = "127.0.0.1:9090"
 sudo mihoto apply
 ```
 
-如果修改了 `config_url`，运行 `sudo mihoto update` 获取新订阅。
-如果修改了 `ui`，运行 `sudo mihoto update --ui` 下载所选面板的资源。
+`apply` 将本地覆盖合并到已安装的 YAML。修改 `config_url` 或删除一项覆盖后想恢复订阅值，运行 `sudo mihoto update --config`。修改 `ui` 后，运行 `sudo mihoto update --ui` 下载面板资源。
 
 `config_url` 同时支持 HTTP(S) 订阅和本地文件 URL。`init`、`update`、`apply` 等命令读取旧配置时，
 会自动将 `remote_config_url` 重命名为 `config_url`，保留注释、排版和其他设置，
@@ -200,9 +200,9 @@ flowchart LR
     D --> E[应用并检查服务健康状态]
 ```
 
-`[mihomo_config]` 中的设置（包括默认值）会覆盖对应的 YAML 字段。
-不由 Mihoto 管理的字段，如 `tun`、`dns`、`proxies`、`proxy-groups`、`rules`
-及其他扩展字段，会原样保留。[配置模型](src/domain/config.rs) 列出了所有受管理字段及默认值。
+`[mihomo_config]` 中显式设置的标量和数组会替换对应的 YAML 值，嵌套表按字段合并。
+
+`strict_config_keys` 默认开启，`[mihomo_config]` 下的未知键会报错。使用 Mihomo 新增配置项时，可以在 TOML 顶层设为 `false`，再把新字段直接写进对应的子表。例如，`auto_rout` 会写成 YAML 的 `auto-rout`。两种模式都会校验已知字段的类型。支持的字段见[配置支持表](docs/mihomo-config-support.md)。
 
 ### Web 面板
 
@@ -215,7 +215,7 @@ flowchart LR
 | Yacd-meta | `"yacd-meta"` |
 | 自定义面板压缩包 | `"custom:https://example.com/dashboard.tar.gz"` |
 
-使用默认控制器配置时，Mihomo 会在
+用 `mihomo_config.external_ui` 指定面板安装目录。按[配置示例](#配置说明)设置后，Mihomo 会在
 **[http://127.0.0.1:9090/ui/](http://127.0.0.1:9090/ui/)** 提供已安装的面板。
 访问远程主机的面板时，可通过 SSH 转发控制器端口，将 `user@your-server` 替换为实际 SSH 地址：
 
@@ -228,11 +228,23 @@ ssh -L 9090:127.0.0.1:9090 user@your-server
 
 ### TUN 与 DNS
 
-Mihoto 支持 TUN 场景。系统服务以 root 身份运行，具有 `CAP_NET_ADMIN` 和 `CAP_NET_RAW` 权限。
-请在订阅 YAML 中提供可用的 `tun` 和 `dns` 配置，包括所需的 TUN DNS 劫持设置。
+如果订阅未提供 TUN 或 DNS 配置，可以在 `/etc/mihoto.toml` 中补齐。
 
-GUI 客户端导出的配置可能省略由客户端在运行时注入的 DNS 和 TUN 设置。
-这类配置需要补全这些设置，才能作为独立的 Mihomo 配置使用。
+```toml
+[mihomo_config.tun]
+enable = true
+stack = "system"
+auto_route = true
+auto_detect_interface = true
+dns_hijack = ["any:53"]
+
+[mihomo_config.dns]
+enable = true
+enhanced_mode = "fake-ip"
+nameserver = ["1.1.1.1"]
+```
+
+运行 `sudo mihoto apply`，再用 `ip tuntap show` 检查网卡。
 
 ## 支持的系统
 

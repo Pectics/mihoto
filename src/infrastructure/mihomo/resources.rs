@@ -3,7 +3,7 @@ use crate::infrastructure::ui::install_ui;
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
 use reqwest::Client;
 
@@ -28,7 +28,10 @@ impl Mihoto {
             if force || !geoip_path.exists() {
                 download_file(
                     client,
-                    &geox_url.geoip,
+                    geox_url
+                        .geoip
+                        .as_deref()
+                        .context("`geox_url.geoip` is required for GeoIP downloads in dat mode")?,
                     &geoip_path,
                     &self.config.mihoto_user_agent,
                 )
@@ -37,7 +40,9 @@ impl Mihoto {
             if force || !geosite_path.exists() {
                 download_file(
                     client,
-                    &geox_url.geosite,
+                    geox_url.geosite.as_deref().context(
+                        "`geox_url.geosite` is required for GeoSite downloads in dat mode",
+                    )?,
                     &geosite_path,
                     &self.config.mihoto_user_agent,
                 )
@@ -50,7 +55,10 @@ impl Mihoto {
             }
             download_file(
                 client,
-                &geox_url.mmdb,
+                geox_url
+                    .mmdb
+                    .as_deref()
+                    .context("`geox_url.mmdb` is required for MMDB downloads")?,
                 &mmdb_path,
                 &self.config.mihoto_user_agent,
             )
@@ -87,39 +95,12 @@ impl Mihoto {
     }
 
     pub async fn update_geodata(&self, client: &Client) -> Result<StageStatus> {
-        if let Some(geox_url) = self.config.mihomo_config.geox_url.clone() {
-            // Download geodata files based on `geodata_mode`
-            let geodata_mode = self.config.mihomo_config.geodata_mode.unwrap_or(false);
-            if geodata_mode {
-                download_file(
-                    client,
-                    &geox_url.geoip,
-                    &Path::new(&self.mihomo_target_config_root).join("geoip.dat"),
-                    &self.config.mihoto_user_agent,
-                )
-                .await?;
-                download_file(
-                    client,
-                    &geox_url.geosite,
-                    &Path::new(&self.mihomo_target_config_root).join("geosite.dat"),
-                    &self.config.mihoto_user_agent,
-                )
-                .await?;
-            } else {
-                download_file(
-                    client,
-                    &geox_url.mmdb,
-                    &Path::new(&self.mihomo_target_config_root).join("country.mmdb"),
-                    &self.config.mihoto_user_agent,
-                )
-                .await?;
-            }
-
-            println!("{} Downloaded and updated geodata", DETAIL_PREFIX.cyan());
-        } else {
+        if self.config.mihomo_config.geox_url.is_none() {
             return Ok(StageStatus::Skipped("`geox_url` undefined".to_string()));
         }
-        Ok(StageStatus::Installed)
+        let status = self.ensure_geodata(client, true).await?;
+        println!("{} Downloaded and updated geodata", DETAIL_PREFIX.cyan());
+        Ok(status)
     }
 
     pub async fn update_ui(&self, client: &Client) -> Result<StageStatus> {
@@ -146,7 +127,7 @@ impl Mihoto {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::config::{Config, GeoxUrl};
+    use crate::domain::{config::Config, mihomo_config::GeoxUrl};
     use std::fs;
     use wiremock::{
         matchers::{method, path},
@@ -227,9 +208,9 @@ mod tests {
         let mut mihoto = mihoto_with_root(dir.path());
         mihoto.config.mihomo_config.geodata_mode = Some(true);
         mihoto.config.mihomo_config.geox_url = Some(GeoxUrl {
-            geoip: format!("{}/geoip.dat", server.uri()),
-            geosite: format!("{}/geosite.dat", server.uri()),
-            mmdb: format!("{}/country.mmdb", server.uri()),
+            geoip: Some(format!("{}/geoip.dat", server.uri())),
+            geosite: Some(format!("{}/geosite.dat", server.uri())),
+            ..GeoxUrl::default()
         });
         let client = Client::new();
 
@@ -277,9 +258,8 @@ mod tests {
         let mut mihoto = mihoto_with_root(dir.path());
         mihoto.config.mihomo_config.geodata_mode = Some(false);
         mihoto.config.mihomo_config.geox_url = Some(GeoxUrl {
-            geoip: "unused".to_string(),
-            geosite: "unused".to_string(),
-            mmdb: format!("{}/country.mmdb", server.uri()),
+            mmdb: Some(format!("{}/country.mmdb", server.uri())),
+            ..GeoxUrl::default()
         });
         let client = Client::new();
 

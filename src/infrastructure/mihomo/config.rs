@@ -377,26 +377,31 @@ impl Mihoto {
     }
 
     pub async fn apply(&self) -> Result<()> {
+        self.apply_with_program(Path::new("systemctl"), SERVICE_HEALTH_DELAY)
+            .await
+    }
+
+    pub(super) async fn apply_with_program(
+        &self,
+        systemctl_program: &Path,
+        health_delay: Duration,
+    ) -> Result<()> {
         let backup = self.backup_current_config()?;
 
-        // Apply mihomo config override
-        self.apply_existing_config_atomically()?;
-        println!(
-            "{} Applied mihomo config overrides",
-            self.prefix.green().bold()
-        );
+        let message = if self.apply_existing_config_atomically()? {
+            "Applied mihomo config overrides"
+        } else {
+            "Mihomo configuration unchanged"
+        };
+        println!("{} {message}", self.prefix.green().bold());
 
         // Restart Mihomo and restore the previous config if the service does not stay healthy.
         if let Err(restart_error) = self
-            .restart_and_verify_with_program(Path::new("systemctl"), SERVICE_HEALTH_DELAY)
+            .restart_and_verify_with_program(systemctl_program, health_delay)
             .await
         {
             return match self
-				.rollback_config_after_failed_restart(
-					backup,
-					Path::new("systemctl"),
-					SERVICE_HEALTH_DELAY,
-				)
+					.rollback_config_after_failed_restart(backup, systemctl_program, health_delay)
 				.await
 			{
 				Ok(()) => Err(anyhow!(

@@ -1,6 +1,7 @@
 use crate::application::ports::{InitEvents, StageEvents};
 use crate::application::stage::{StageEntry, StageStatus};
 use crate::domain::config::Config;
+use crate::infrastructure::config_store::read_effective_mihomo_config;
 
 use colored::Colorize;
 
@@ -42,7 +43,10 @@ impl InitEvents for TerminalStageEvents {
     }
 
     fn dashboard(&mut self, config: &Config) {
-        let Some(controller) = config.mihomo_config.external_controller.as_deref() else {
+        let Ok(effective) = read_effective_mihomo_config(&config.mihomo_config_root) else {
+            return;
+        };
+        let Some(controller) = effective["external-controller"].as_str() else {
             return;
         };
         let Some((host, port)) = controller.rsplit_once(':') else {
@@ -52,7 +56,11 @@ impl InitEvents for TerminalStageEvents {
             "0.0.0.0" | "[::]" | "" => "127.0.0.1",
             host => host,
         };
-        let Some(ui) = config.ui.as_ref() else {
+        let Some(ui) = config
+            .ui
+            .as_ref()
+            .filter(|_| config.mihomo_config.external_ui.is_some())
+        else {
             return;
         };
 
@@ -68,8 +76,11 @@ impl InitEvents for TerminalStageEvents {
             "`ui`".bold(),
             "mihoto.toml".underline()
         );
-        if config.mihomo_config.secret.is_some() {
-            println!("  Authentication required (secret is set in mihoto.toml)");
+        if effective["secret"]
+            .as_str()
+            .is_some_and(|secret| !secret.is_empty())
+        {
+            println!("  Authentication required");
         } else {
             println!(
                 "  Set {} in {} to require a password",
