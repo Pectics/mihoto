@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640" role="img" aria-labelledby="t d">
+<title id="t">mihoto overview</title>
+<desc id="d">Subscription YAML, the sparse /etc/mihoto.toml overrides and verified release assets flow into mihoto, which produces a validated /etc/mihomo/config.yaml, mihomo.service, mihoto-update.timer and the local web dashboard.</desc>
+<defs>
+  <style>
+    .sans { font-family: Inter, ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace; }
+    .h  { font: 600 19px Inter, ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .hl { font: 700 24px Inter, ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #1f2328; letter-spacing: -0.2px; }
+    .p  { font: 400 14.5px Inter, ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #59636e; }
+    .m  { font: 500 14px 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace; fill: #1f2328; }
+    .ms { font: 400 13px 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace; fill: #59636e; }
+    .eb { font: 600 12.5px 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1.6px; }
+    .lbl { font: 600 12.5px 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace; }
+  </style>
+  <filter id="sh" x="-10%" y="-10%" width="120%" height="140%">
+    <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#1f2328" flood-opacity="0.06"/>
+  </filter>
+  <marker id="a-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.2 L8.8,5 L1,8.8" fill="none" stroke="#8c959f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="a-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.2 L8.8,5 L1,8.8" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="a-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.2 L8.8,5 L1,8.8" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="a-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.2 L8.8,5 L1,8.8" fill="none" stroke="#9a6700" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  <marker id="a-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1.2 L8.8,5 L1,8.8" fill="none" stroke="#cf222e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+</defs>
+<rect width="1600" height="640" rx="24" fill="#ffffff"/>
+
+<text x="64" y="66" class="eb" fill="#8c959f">INPUTS</text>
+<text x="800" y="66" class="eb" fill="#8c959f" text-anchor="middle">ORCHESTRATOR</text>
+<text x="1536" y="66" class="eb" fill="#8c959f" text-anchor="end">MANAGED ON THE HOST</text>
+<rect x="64" y="96" width="432" height="136" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="84" y="116" width="36" height="36" rx="10" fill="#ecfeff"/><g transform="translate(102,134)" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="8"/><path d="M-8,0 H8"/><path d="M0,-8 C-4,-4 -4,4 0,8 C4,4 4,-4 0,-8"/></g>
+<text x="134" y="132" class="h">Upstream subscription</text>
+<text x="134" y="154" class="m" fill="#0e7490">config_url</text>
+<rect x="134" y="170" width="81" height="24" rx="12.0" fill="#eaeef2"/><text x="174.5" y="186.5" class="ms" fill="#59636e" text-anchor="middle">https://</text><rect x="223" y="170" width="81" height="24" rx="12.0" fill="#eaeef2"/><text x="263.5" y="186.5" class="ms" fill="#59636e" text-anchor="middle">file:///</text><rect x="312" y="170" width="65" height="24" rx="12.0" fill="#eaeef2"/><text x="344.5" y="186.5" class="ms" fill="#59636e" text-anchor="middle">base64</text>
+<text x="134" y="217" class="p">proxies, groups and rules kept as-is</text>
+<rect x="64" y="252" width="432" height="136" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="84" y="272" width="36" height="36" rx="10" fill="#ecfeff"/><g transform="translate(102,290)" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M-8,-4 H8 M-8,4 H8"/><circle cx="-3" cy="-4" r="2.4" fill="#ecfeff"/><circle cx="4" cy="4" r="2.4" fill="#ecfeff"/></g>
+<text x="134" y="288" class="h">Local sparse overrides</text>
+<text x="134" y="310" class="m" fill="#0e7490">/etc/mihoto.toml</text>
+<rect x="134" y="326" width="58" height="24" rx="12.0" fill="#eaeef2"/><text x="163.0" y="342.5" class="ms" fill="#59636e" text-anchor="middle">ports</text><rect x="200" y="326" width="42" height="24" rx="12.0" fill="#eaeef2"/><text x="221.0" y="342.5" class="ms" fill="#59636e" text-anchor="middle">tun</text><rect x="250" y="326" width="42" height="24" rx="12.0" fill="#eaeef2"/><text x="271.0" y="342.5" class="ms" fill="#59636e" text-anchor="middle">dns</text><rect x="300" y="326" width="73" height="24" rx="12.0" fill="#eaeef2"/><text x="336.5" y="342.5" class="ms" fill="#59636e" text-anchor="middle">sniffer</text>
+<text x="134" y="373" class="p">only the keys you set are patched</text>
+<rect x="64" y="408" width="432" height="136" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="84" y="428" width="36" height="36" rx="10" fill="#ecfeff"/><g transform="translate(102,446)" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M0,-8 L7,-4 L7,4 L0,8 L-7,4 L-7,-4 Z"/><path d="M-7,-4 L0,0 L7,-4 M0,0 V8"/></g>
+<text x="134" y="444" class="h">Verified release assets</text>
+<text x="134" y="466" class="m" fill="#0e7490">GitHub Releases</text>
+<rect x="134" y="482" width="105" height="24" rx="12.0" fill="#eaeef2"/><text x="186.5" y="498.5" class="ms" fill="#59636e" text-anchor="middle">mihomo core</text><rect x="247" y="482" width="73" height="24" rx="12.0" fill="#eaeef2"/><text x="283.5" y="498.5" class="ms" fill="#59636e" text-anchor="middle">GeoData</text><rect x="328" y="482" width="89" height="24" rx="12.0" fill="#eaeef2"/><text x="372.5" y="498.5" class="ms" fill="#59636e" text-anchor="middle">dashboard</text>
+<text x="134" y="529" class="p">SHA-256 digest + version smoke check</text>
+<rect x="604" y="96" width="392" height="448" rx="18" fill="#ffffff" stroke="#67c6d6" stroke-width="1.6" filter="url(#sh)"/>
+<path d="M604,114 a18,18 0 0 1 18,-18 h356 a18,18 0 0 1 18,18 v56 h-392 Z" fill="#ecfeff"/>
+<line x1="604" y1="170" x2="996" y2="170" stroke="#67c6d6" stroke-width="1"/>
+<path d="M634,124 L644,133 L634,142" fill="none" stroke="#0e7490" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="658" y="142" class="hl">mihoto</text>
+<rect x="756" y="121" width="50" height="24" rx="12.0" fill="#ffffff"/><text x="781.0" y="137.5" class="ms" fill="#0e7490" text-anchor="middle">init</text><rect x="814" y="121" width="65" height="24" rx="12.0" fill="#ffffff"/><text x="846.5" y="137.5" class="ms" fill="#0e7490" text-anchor="middle">update</text><rect x="887" y="121" width="58" height="24" rx="12.0" fill="#ffffff"/><text x="916.0" y="137.5" class="ms" fill="#0e7490" text-anchor="middle">apply</text>
+<line x1="648" y1="208" x2="648" y2="496" stroke="#d0d7de" stroke-width="2"/>
+<circle cx="648" cy="208" r="13" fill="#ffffff" stroke="#0e7490" stroke-width="1.8"/>
+<text x="648" y="212.5" class="lbl" fill="#0e7490" text-anchor="middle">1</text>
+<text x="676" y="206" class="h" style="font-size:16.5px">Stage downloads</text>
+<text x="676" y="227" class="ms">while the current proxy runs</text>
+<circle cx="648" cy="280" r="13" fill="#ffffff" stroke="#0e7490" stroke-width="1.8"/>
+<text x="648" y="284.5" class="lbl" fill="#0e7490" text-anchor="middle">2</text>
+<text x="676" y="278" class="h" style="font-size:16.5px">Deep-merge overrides</text>
+<text x="676" y="299" class="ms">snake_case → kebab-case</text>
+<circle cx="648" cy="352" r="13" fill="#ffffff" stroke="#0e7490" stroke-width="1.8"/>
+<text x="648" y="356.5" class="lbl" fill="#0e7490" text-anchor="middle">3</text>
+<text x="676" y="350" class="h" style="font-size:16.5px">Validate</text>
+<text x="676" y="371" class="ms">mihomo -t on the staged file</text>
+<circle cx="648" cy="424" r="13" fill="#ffffff" stroke="#0e7490" stroke-width="1.8"/>
+<text x="648" y="428.5" class="lbl" fill="#0e7490" text-anchor="middle">4</text>
+<text x="676" y="422" class="h" style="font-size:16.5px">Atomic cutover</text>
+<text x="676" y="443" class="ms">back up, swap, restart</text>
+<circle cx="648" cy="496" r="13" fill="#ffffff" stroke="#1a7f37" stroke-width="1.8"/>
+<text x="648" y="500.5" class="lbl" fill="#1a7f37" text-anchor="middle">5</text>
+<text x="676" y="494" class="h" style="font-size:16.5px">Health gate</text>
+<text x="676" y="515" class="ms">5 s window, auto rollback</text>
+<rect x="1104" y="96" width="432" height="100" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="1124" y="116" width="36" height="36" rx="10" fill="#dafbe1"/><g transform="translate(1142,134)" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M-5,-8 H2 L6,-4 V8 H-6 V-8 Z"/><path d="M2,-8 V-4 H6"/><path d="M-3,1 H3 M-3,4.5 H2"/></g>
+<text x="1174" y="133" class="m" style="font-size:15.5px;font-weight:600">/etc/mihomo/config.yaml</text>
+<text x="1174" y="160" class="p">validated before it goes live</text>
+<g transform="translate(1466,117)"><rect x="0" y="0" width="50" height="24" rx="12.0" fill="#eaeef2"/><text x="25.0" y="16.5" class="ms" fill="#59636e" text-anchor="middle">0600</text></g>
+<rect x="1104" y="208" width="432" height="100" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="1124" y="228" width="36" height="36" rx="10" fill="#dafbe1"/><g transform="translate(1142,246)" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="3"/><path d="M0,-8 V-5.5 M0,5.5 V8 M-8,0 H-5.5 M5.5,0 H8 M-5.7,-5.7 L-3.9,-3.9 M3.9,3.9 L5.7,5.7 M-5.7,5.7 L-3.9,3.9 M3.9,-3.9 L5.7,-5.7"/></g>
+<text x="1174" y="245" class="m" style="font-size:15.5px;font-weight:600">mihomo.service</text>
+<text x="1174" y="272" class="ms">CAP_NET_ADMIN · CAP_NET_RAW</text>
+<g transform="translate(1443,229)"><rect x="0" y="0" width="73" height="24" rx="12.0" fill="#eaeef2"/><text x="36.5" y="16.5" class="ms" fill="#59636e" text-anchor="middle">enabled</text></g>
+<circle cx="1506" cy="278" r="8" fill="#1a7f37" opacity="0.18"/><circle cx="1506" cy="278" r="4" fill="#1a7f37"/>
+<text x="1492" y="282.5" class="ms" fill="#1a7f37" text-anchor="end">active</text>
+<rect x="1104" y="320" width="432" height="100" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="1124" y="340" width="36" height="36" rx="10" fill="#dafbe1"/><g transform="translate(1142,358)" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="-8" y="-7" width="16" height="14" rx="2.5"/><path d="M-8,-2.5 H8 M-3,-2.5 V7"/></g>
+<text x="1174" y="357" class="m" style="font-size:15.5px;font-weight:600">Web dashboard</text>
+<text x="1174" y="384" class="ms">127.0.0.1:9090/ui</text>
+<g transform="translate(1419,341)"><rect x="0" y="0" width="97" height="24" rx="12.0" fill="#eaeef2"/><text x="48.5" y="16.5" class="ms" fill="#59636e" text-anchor="middle">metacubexd</text></g>
+<rect x="1104" y="432" width="432" height="100" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<rect x="1124" y="452" width="36" height="36" rx="10" fill="#dafbe1"/><g transform="translate(1142,470)" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle r="8"/><path d="M0,-4.5 V0 L3.5,2.5"/></g>
+<text x="1174" y="469" class="m" style="font-size:15.5px;font-weight:600">mihoto-update.timer</text>
+<text x="1174" y="496" class="p">periodic mihoto update</text>
+<g transform="translate(1419,453)"><rect x="0" y="0" width="97" height="24" rx="12.0" fill="#eaeef2"/><text x="48.5" y="16.5" class="ms" fill="#59636e" text-anchor="middle">every 12 h</text></g>
+<circle cx="1506" cy="502" r="8" fill="#1a7f37" opacity="0.18"/><circle cx="1506" cy="502" r="4" fill="#1a7f37"/>
+<text x="1492" y="506.5" class="ms" fill="#1a7f37" text-anchor="end">waiting</text>
+<path d="M498,164 C552,164 548,246 598,246" fill="none" stroke="#8c959f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-muted)"/>
+<path d="M498,320 C552,320 548,320 598,320" fill="none" stroke="#8c959f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-muted)"/>
+<path d="M498,476 C552,476 548,394 598,394" fill="none" stroke="#8c959f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-muted)"/>
+<path d="M1002,246 C1052,246 1048,146 1098,146" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<path d="M1002,296 C1052,296 1048,258 1098,258" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<path d="M1002,346 C1052,346 1048,370 1098,370" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<path d="M1002,396 C1052,396 1048,482 1098,482" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<path d="M1320.0,540 C1320.0,616 800.0,616 800.0,554" fill="none" stroke="#0e7490" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 7" marker-end="url(#a-cyan)"/>
+<rect x="987.4" y="594" width="145.2" height="22" rx="11" fill="#ffffff" stroke="#0e7490" stroke-width="1"/><text x="1060.0" y="609.5" class="lbl" fill="#0e7490" text-anchor="middle">scheduled refresh</text>
+<text x="64" y="604" class="p" fill="#8c959f">Upstream YAML stays untouched · overrides are a patch, not a fork</text>
+</svg>
