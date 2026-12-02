@@ -22,7 +22,11 @@ pub(crate) trait InitOperations {
         &self,
         handle: Self::BinaryHandle,
     ) -> impl Future<Output = Result<StageStatus>>;
-    fn ensure_remote_config(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
+    fn ensure_remote_config(
+        &self,
+        force: bool,
+        binary: Option<&Self::BinaryHandle>,
+    ) -> impl Future<Output = Result<StageStatus>>;
     fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
     fn ensure_ui(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
     fn validate_installed_config(&self) -> Result<StageStatus>;

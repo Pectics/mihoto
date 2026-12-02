@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use wiremock::{
-    matchers::{method, path},
+    matchers::{header, method, path},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -29,7 +29,7 @@ fn fake_mihomo(dir: &Path, validation_exit: i32) -> PathBuf {
     fs::write(
 			&program,
 			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  -t) exit {validation_exit} ;;\n  *) exit 0 ;;\nesac\n",
+				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  -v) printf 'Mihomo Meta v1.19.0\\n' ;;\n  -t) exit {validation_exit} ;;\n  *) exit 0 ;;\nesac\n",
 				log.display()
 			),
 		)
@@ -118,6 +118,7 @@ async fn invalid_remote_config_does_not_replace_existing_config() {
 
     let config = Config {
         config_url: format!("{}/config.yaml", server.uri()),
+        mihomo_binary_path: fake_mihomo(dir.path(), 0).display().to_string(),
         mihomo_config_root: dir.path().display().to_string(),
         ..Config::default()
     };
@@ -201,14 +202,16 @@ async fn unhealthy_restart_restores_previous_config() {
 }
 
 #[tokio::test]
-async fn healthy_restart_commits_updated_config() {
+async fn update_sends_mihomo_user_agent_and_commits_config_on_healthy_restart() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/config.yaml"))
+        .and(header("user-agent", "mihomo/v1.19.0"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string("tun:\n  enable: true\nrules:\n  - MATCH,DIRECT\n"),
         )
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -222,6 +225,7 @@ async fn healthy_restart_commits_updated_config() {
         config_url: format!("{}/config.yaml", server.uri()),
         mihomo_binary_path: mihomo_binary.display().to_string(),
         mihomo_config_root: dir.path().display().to_string(),
+        mihoto_user_agent: "mihoto-test".to_string(),
         ..Config::default()
     };
     let mihoto = Mihoto::from_config(config);
@@ -353,7 +357,10 @@ async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
 
     fs::remove_file(&config_yaml).unwrap();
     let client = Client::new();
-    mihoto.ensure_remote_config(&client, false).await.unwrap();
+    mihoto
+        .ensure_remote_config(&client, false, None)
+        .await
+        .unwrap();
     let value: serde_yaml::Value = serde_yaml::from_str(&effective()).unwrap();
     assert_eq!(value["mixed-port"], 1);
     assert_eq!(value["tun"]["enable"], true);

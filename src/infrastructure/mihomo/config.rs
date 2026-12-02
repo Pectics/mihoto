@@ -10,13 +10,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 use reqwest::Client;
 use tempfile::NamedTempFile;
 
-use super::core::core_command_output;
-use super::{Mihoto, StageStatus, SERVICE_HEALTH_DELAY};
+use super::core::{core_command_output, installed_mihomo_version};
+use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
 
 impl Mihoto {
     fn ensure_config_root_secure(&self) -> Result<()> {
@@ -326,16 +326,22 @@ impl Mihoto {
         &self,
         client: &Client,
         require_validation: bool,
+        staged_binary: Option<&StagedBinary>,
     ) -> Result<()> {
         self.ensure_config_root_secure()?;
         let target = Path::new(&self.mihomo_target_config_path);
         let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
-        fetch_config(
-            client,
-            &self.config.config_url,
-            staged.path(),
-            &self.config.mihoto_user_agent,
-        )
+        fetch_config(client, &self.config.config_url, staged.path(), || {
+            let version = match staged_binary {
+                // On first init the staged core has not been installed yet.
+                Some(binary) if !Path::new(&self.mihomo_target_binary_path).exists() => {
+                    binary.version.clone()
+                }
+                _ => installed_mihomo_version(&self.mihomo_target_binary_path)?
+                    .context("installed Mihomo core did not report a version")?,
+            };
+            Ok(format!("mihomo/{version}"))
+        })
         .await?;
         let staged_path = staged.path().to_string_lossy();
         try_decode_base64_file_inplace(staged_path.as_ref())?;
@@ -351,7 +357,12 @@ impl Mihoto {
 
     /// Fetch subscription YAML from HTTP(S) or a local file and apply TOML overrides.
     /// If the config file already exists and `force` is false, only re-applies overrides.
-    pub async fn ensure_remote_config(&self, client: &Client, force: bool) -> Result<StageStatus> {
+    pub async fn ensure_remote_config(
+        &self,
+        client: &Client,
+        force: bool,
+        staged_binary: Option<&StagedBinary>,
+    ) -> Result<StageStatus> {
         let config_path = Path::new(&self.mihomo_target_config_path);
         if !force && config_path.exists() {
             // Re-apply TOML overrides onto the cached YAML so user changes take effect.
@@ -363,12 +374,13 @@ impl Mihoto {
             };
         }
 
-        self.download_and_install_config(client, false).await?;
+        self.download_and_install_config(client, false, staged_binary)
+            .await?;
         Ok(StageStatus::Installed)
     }
 
     pub async fn update_config(&self, client: &Client) -> Result<StageStatus> {
-        self.download_and_install_config(client, true).await?;
+        self.download_and_install_config(client, true, None).await?;
         println!(
             "{} Updated and applied config overrides",
             DETAIL_PREFIX.cyan()

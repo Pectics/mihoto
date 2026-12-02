@@ -38,7 +38,7 @@ where
     // swap is deferred to the "install binary" stage after all downloads finish.
 
     report.begin("mihomo binary", Some("downloading mihomo binary"));
-    let binary_temp = match operations.prepare_binary(force, arch).await {
+    let staged_binary = match operations.prepare_binary(force, arch).await {
         Ok(BinaryPlan::Install(temp)) => {
             report.record("mihomo binary", StageStatus::Installed);
             Some(temp)
@@ -57,7 +57,7 @@ where
         .run(
             "remote config",
             Some("fetching and merging subscription config"),
-            || operations.ensure_remote_config(force),
+            || operations.ensure_remote_config(force, staged_binary.as_ref()),
         )
         .await;
     report
@@ -95,7 +95,7 @@ where
         report.record("update timer", skip());
     } else {
         report.begin("install binary", Some("installing mihomo binary"));
-        let install_status = match binary_temp {
+        let install_status = match staged_binary {
             None => StageStatus::Skipped("nothing to install".to_string()),
             Some(temp) => match operations.install_binary(temp).await {
                 Ok(s) => s,
@@ -229,7 +229,12 @@ mod tests {
             ready(self.status("install binary"))
         }
 
-        fn ensure_remote_config(&self, _force: bool) -> impl Future<Output = Result<StageStatus>> {
+        fn ensure_remote_config(
+            &self,
+            _force: bool,
+            binary: Option<&Self::BinaryHandle>,
+        ) -> impl Future<Output = Result<StageStatus>> {
+            assert_eq!(binary.copied(), Some("binary"));
             self.calls.borrow_mut().push("remote config");
             ready(if self.fail_remote {
                 Err(anyhow::anyhow!("remote failed"))
@@ -398,7 +403,15 @@ mod branch_tests {
             ready(self.status("install"))
         }
 
-        fn ensure_remote_config(&self, force: bool) -> impl Future<Output = Result<StageStatus>> {
+        fn ensure_remote_config(
+            &self,
+            force: bool,
+            binary: Option<&Self::BinaryHandle>,
+        ) -> impl Future<Output = Result<StageStatus>> {
+            assert_eq!(
+                binary.copied(),
+                (!self.skip_binary && self.fail_on != Some("prepare")).then_some("binary handle")
+            );
             self.calls
                 .borrow_mut()
                 .push(format!("remote force:{force}"));

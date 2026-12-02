@@ -1,26 +1,22 @@
 use crate::application::ports::{BinaryPlan, InitOperations};
 use crate::application::stage::StageStatus;
-use crate::infrastructure::mihomo::{BinaryPlan as RuntimeBinaryPlan, Mihoto};
+use crate::infrastructure::mihomo::{Mihoto, StagedBinary};
 use crate::infrastructure::timer;
 
 use std::future::Future;
 
 use anyhow::Result;
 use reqwest::Client;
-use tempfile::NamedTempFile;
 
 impl InitOperations for (&Mihoto, &Client) {
-    type BinaryHandle = NamedTempFile;
+    type BinaryHandle = StagedBinary;
 
-    async fn prepare_binary(
+    fn prepare_binary(
         &self,
         force: bool,
         arch: Option<&str>,
-    ) -> Result<BinaryPlan<Self::BinaryHandle>> {
-        match self.0.prepare_binary(self.1, force, arch).await? {
-            RuntimeBinaryPlan::Skip(reason) => Ok(BinaryPlan::Skip(reason)),
-            RuntimeBinaryPlan::Install(handle) => Ok(BinaryPlan::Install(handle)),
-        }
+    ) -> impl Future<Output = Result<BinaryPlan<Self::BinaryHandle>>> {
+        self.0.prepare_binary(self.1, force, arch)
     }
 
     fn install_binary(
@@ -30,8 +26,12 @@ impl InitOperations for (&Mihoto, &Client) {
         self.0.install_binary(handle)
     }
 
-    fn ensure_remote_config(&self, force: bool) -> impl Future<Output = Result<StageStatus>> {
-        self.0.ensure_remote_config(self.1, force)
+    fn ensure_remote_config(
+        &self,
+        force: bool,
+        binary: Option<&Self::BinaryHandle>,
+    ) -> impl Future<Output = Result<StageStatus>> {
+        self.0.ensure_remote_config(self.1, force, binary)
     }
 
     fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>> {
