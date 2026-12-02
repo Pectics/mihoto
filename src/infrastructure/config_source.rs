@@ -17,7 +17,7 @@ pub(crate) async fn fetch_config(
         .split_once(':')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
     else {
-        return download_file(client, source, destination, &user_agent()?).await;
+        return download_file(client, source, destination, Some(&user_agent()?)).await;
     };
     if !rest.starts_with('/') {
         bail!("file URL must use an absolute path, for example file:///etc/mihoto-nodes.yaml");

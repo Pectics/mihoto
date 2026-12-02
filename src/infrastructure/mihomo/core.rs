@@ -1,5 +1,5 @@
 use crate::application::ports::BinaryPlan;
-use crate::infrastructure::download::{download_file, DETAIL_PREFIX};
+use crate::infrastructure::download::{download_file, mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::{create_parent_dir, extract_gzip};
 use crate::infrastructure::mihomo_release as resolve_mihomo_bin;
 use crate::infrastructure::systemctl::Systemctl;
@@ -18,6 +18,17 @@ use tempfile::NamedTempFile;
 use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
 
 impl Mihoto {
+    pub(crate) fn download_client(&self) -> Result<Client> {
+        let version = installed_mihomo_version(&self.mihomo_target_binary_path)
+            .ok()
+            .flatten();
+        Ok(Client::builder()
+            .user_agent(mihomo_user_agent(version.as_deref()))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .build()?)
+    }
+
     /// Resolve, download and stage a core without replacing the installed binary.
     ///
     /// Skips if the binary exists and `force` is false. The returned [`BinaryPlan`] is
@@ -46,13 +57,7 @@ impl Mihoto {
         .await?;
 
         let temp_file = NamedTempFile::new()?;
-        download_file(
-            client,
-            &binary_url,
-            temp_file.path(),
-            &self.config.mihoto_user_agent,
-        )
-        .await?;
+        download_file(client, &binary_url, temp_file.path(), None).await?;
         Ok(BinaryPlan::Install(self.stage_binary(&temp_file)?))
     }
 
@@ -262,13 +267,7 @@ impl Mihoto {
         let temp_path = temp_file.path();
 
         // Download mihomo binary first (before stopping service)
-        download_file(
-            client,
-            &resolved_binary.url,
-            temp_path,
-            &self.config.mihoto_user_agent,
-        )
-        .await?;
+        download_file(client, &resolved_binary.url, temp_path, None).await?;
 
         self.install_binary_with_program(
             self.stage_binary(&temp_file)?,
@@ -422,14 +421,13 @@ mod tests {
     #[tokio::test]
     async fn fresh_init_sends_staged_core_version_before_installing_binary() {
         let server = MockServer::start().await;
-        let client = Client::new();
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         let binary = b"#!/bin/sh\nprintf 'Mihomo Meta v2.0.0\\n'\n";
         encoder.write_all(binary).unwrap();
         let body = encoder.finish().unwrap();
         Mock::given(method("GET"))
             .and(path("/mihomo.gz"))
-            .and(header("user-agent", "mihoto-test"))
+            .and(header("user-agent", "mihomo/unknown"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
             .expect(1)
             .mount(&server)
@@ -449,10 +447,10 @@ mod tests {
             remote_mihomo_binary_url: Some(format!("{}/mihomo.gz", server.uri())),
             mihomo_config_root: dir.path().join("config").display().to_string(),
             config_url: format!("{}/config.yaml", server.uri()),
-            mihoto_user_agent: "mihoto-test".to_string(),
             ..Config::default()
         };
         let mihoto = Mihoto::from_config(config);
+        let client = mihoto.download_client().unwrap();
         let plan = mihoto
             .prepare_binary(&client, false, Some("invalid-but-unused"))
             .await

@@ -1,6 +1,6 @@
 use crate::infrastructure::config_source::fetch_config;
 use crate::infrastructure::config_store::apply_mihomo_override;
-use crate::infrastructure::download::DETAIL_PREFIX;
+use crate::infrastructure::download::{mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::try_decode_base64_file_inplace;
 use crate::infrastructure::systemctl::Systemctl;
 
@@ -340,7 +340,7 @@ impl Mihoto {
                 _ => installed_mihomo_version(&self.mihomo_target_binary_path)?
                     .context("installed Mihomo core did not report a version")?,
             };
-            Ok(format!("mihomo/{version}"))
+            Ok(mihomo_user_agent(Some(&version)))
         })
         .await?;
         let staged_path = staged.path().to_string_lossy();

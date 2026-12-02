@@ -33,7 +33,6 @@ pub struct Config {
     pub mihoto_binary_path: String,
     pub mihomo_binary_path: String,
     pub mihomo_config_root: String,
-    pub mihoto_user_agent: String,
     pub auto_update_interval: u16,
     pub strict_config_keys: bool,
     // Parsed separately so the top-level flag applies to this section.
@@ -53,7 +52,6 @@ impl Default for Config {
             mihoto_binary_path: String::from("/usr/local/bin/mihoto"),
             mihomo_binary_path: String::from("/usr/local/bin/mihomo"),
             mihomo_config_root: String::from("/etc/mihomo"),
-            mihoto_user_agent: String::from("mihoto"),
             auto_update_interval: 12,
             strict_config_keys: true,
             mihomo_config: MihomoConfig::default(),
@@ -65,6 +63,8 @@ impl Config {
     pub(crate) fn from_toml(raw: &str) -> Result<Self> {
         let mut root: toml::Table = toml::from_str(raw)?;
         let overrides = root.remove("mihomo_config");
+        // Older versions wrote this key into the generated configuration.
+        root.remove("mihoto_user_agent");
         let mut config: Self = root.try_into()?;
         if let Some(overrides) = overrides {
             config.mihomo_config = MihomoConfig::from_toml(overrides, config.strict_config_keys)?;
@@ -151,7 +151,6 @@ mod tests {
         assert_eq!(config.mihoto_binary_path, "/usr/local/bin/mihoto");
         assert_eq!(config.mihomo_binary_path, "/usr/local/bin/mihomo");
         assert_eq!(config.mihomo_config_root, "/etc/mihomo");
-        assert_eq!(config.mihoto_user_agent, "mihoto");
         assert_eq!(config.auto_update_interval, 12);
         assert!(config.strict_config_keys);
         assert!(config.mihomo_config.external_controller.is_none());
@@ -161,6 +160,16 @@ mod tests {
         let mut too_long = config;
         too_long.auto_update_interval = 25;
         assert!(validate_config(&too_long).is_err());
+    }
+
+    #[test]
+    fn legacy_user_agent_is_accepted_but_omitted_from_serialized_config() {
+        let config = Config::from_toml(
+            "mihoto_user_agent = 'custom'\nconfig_url = 'file:///tmp/config.yaml'",
+        )
+        .unwrap();
+        assert_eq!(config.config_url, "file:///tmp/config.yaml");
+        assert!(!config.to_toml().unwrap().contains("mihoto_user_agent"));
     }
 
     #[test]

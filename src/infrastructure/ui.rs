@@ -17,11 +17,10 @@ pub async fn install_ui(
     client: &Client,
     ui: &Ui,
     target_dir: &Path,
-    user_agent: &str,
     prefix: impl std::fmt::Display,
 ) -> Result<()> {
     let archive_file = NamedTempFile::new()?;
-    download_file(client, ui.download_url(), archive_file.path(), user_agent).await?;
+    download_file(client, ui.download_url(), archive_file.path(), None).await?;
 
     create_parent_dir(target_dir)?;
     let target_parent = target_dir
@@ -229,7 +228,7 @@ mod tests {
         ]);
         Mock::given(method("GET"))
             .and(path("/ui.tar.gz"))
-            .and(header("user-agent", "mihoto-test"))
+            .and(header("user-agent", "mihomo/v1.2.3"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
             .expect(1)
             .mount(&server)
@@ -240,9 +239,11 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("old"), "old dashboard").unwrap();
         let ui = Ui::Custom(format!("{}/ui.tar.gz", server.uri()));
-        install_ui(&Client::new(), &ui, &target, "mihoto-test", "test")
-            .await
+        let client = Client::builder()
+            .user_agent("mihomo/v1.2.3")
+            .build()
             .unwrap();
+        install_ui(&client, &ui, &target, "test").await.unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("index.html")).unwrap(),

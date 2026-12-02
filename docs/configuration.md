@@ -23,11 +23,10 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `mihoto_binary_path` | `string` | `"/usr/local/bin/mihoto"` | **Required, absolute path.** Executable invoked by `mihoto-update.service` and removed by `mihoto uninstall --purge`. |
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
 | `mihomo_config_root` | `string` | `"/etc/mihomo"` | **Required, absolute path.** Working directory (`0750`) holding `config.yaml` (`0600`), GeoData files, and relative `external_ui` directories. |
-| `mihoto_user_agent` | `string` | `"mihoto"` | HTTP `User-Agent` header sent when fetching Mihomo releases, GeoData, and UI archives. |
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
 | `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
 
-HTTP(S) subscription requests send `User-Agent: mihomo/<version>` using the installed Mihomo core's version. On first initialization, mihoto reads the version from the staged core before installing it.
+HTTP(S) requests for subscriptions, Mihomo releases and binaries, GeoData, and UI archives use a built-in `User-Agent: mihomo/<version>`. On first initialization, the subscription request uses the staged core's version, while other downloads use `mihomo/unknown` until a core is installed. Existing `mihoto_user_agent` entries are ignored.
 
 ## `[mihomo_config]` Merge Semantics
 

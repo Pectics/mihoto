@@ -23,7 +23,7 @@ fn fake_systemctl(dir: &Path, query_exit: i32) -> PathBuf {
     program
 }
 
-fn fake_mihomo(dir: &Path, validation_exit: i32) -> PathBuf {
+pub(super) fn fake_mihomo(dir: &Path, validation_exit: i32) -> PathBuf {
     let program = dir.join("mihomo");
     let log = dir.join("mihomo.log");
     fs::write(
@@ -225,7 +225,6 @@ async fn update_sends_mihomo_user_agent_and_commits_config_on_healthy_restart() 
         config_url: format!("{}/config.yaml", server.uri()),
         mihomo_binary_path: mihomo_binary.display().to_string(),
         mihomo_config_root: dir.path().display().to_string(),
-        mihoto_user_agent: "mihoto-test".to_string(),
         ..Config::default()
     };
     let mihoto = Mihoto::from_config(config);
