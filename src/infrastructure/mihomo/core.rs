@@ -1,4 +1,5 @@
-use crate::infrastructure::download::{download_file, DETAIL_PREFIX};
+use crate::application::ports::BinaryPlan;
+use crate::infrastructure::download::{download_file, mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::{create_parent_dir, extract_gzip};
 use crate::infrastructure::mihomo_release as resolve_mihomo_bin;
 use crate::infrastructure::systemctl::Systemctl;
@@ -14,10 +15,21 @@ use colored::Colorize;
 use reqwest::Client;
 use tempfile::NamedTempFile;
 
-use super::{BinaryPlan, Mihoto, StageStatus, SERVICE_HEALTH_DELAY};
+use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
 
 impl Mihoto {
-    /// Stage 1 of the binary install: resolve the URL and download to a temp file.
+    pub(crate) fn download_client(&self) -> Result<Client> {
+        let version = installed_mihomo_version(&self.mihomo_target_binary_path)
+            .ok()
+            .flatten();
+        Ok(Client::builder()
+            .user_agent(mihomo_user_agent(version.as_deref()))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .build()?)
+    }
+
+    /// Resolve, download and stage a core without replacing the installed binary.
     ///
     /// Skips if the binary exists and `force` is false. The returned [`BinaryPlan`] is
     /// handed to [`Mihoto::install_binary`] *after* every other download stage so that
@@ -28,7 +40,7 @@ impl Mihoto {
         client: &Client,
         force: bool,
         arch_override: Option<&str>,
-    ) -> Result<BinaryPlan> {
+    ) -> Result<BinaryPlan<StagedBinary>> {
         let binary_exists = fs::metadata(&self.mihomo_target_binary_path).is_ok();
         if binary_exists && !force {
             return Ok(BinaryPlan::Skip(format!(
@@ -45,21 +57,15 @@ impl Mihoto {
         .await?;
 
         let temp_file = NamedTempFile::new()?;
-        download_file(
-            client,
-            &binary_url,
-            temp_file.path(),
-            &self.config.mihoto_user_agent,
-        )
-        .await?;
-        Ok(BinaryPlan::Install(temp_file))
+        download_file(client, &binary_url, temp_file.path(), None).await?;
+        Ok(BinaryPlan::Install(self.stage_binary(&temp_file)?))
     }
 
     /// Validate and replace the binary, recovering the old core and service on failure.
     /// Init preserves a stopped service until its service-setup stage.
-    pub async fn install_binary(&self, temp_file: NamedTempFile) -> Result<StageStatus> {
+    pub async fn install_binary(&self, binary: StagedBinary) -> Result<StageStatus> {
         self.install_binary_with_program(
-            temp_file,
+            binary,
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
             false,
@@ -67,13 +73,7 @@ impl Mihoto {
         .await
     }
 
-    async fn install_binary_with_program(
-        &self,
-        temp_file: NamedTempFile,
-        systemctl_program: &Path,
-        health_delay: Duration,
-        activate: bool,
-    ) -> Result<StageStatus> {
+    fn stage_binary(&self, archive: &NamedTempFile) -> Result<StagedBinary> {
         let target = Path::new(&self.mihomo_target_binary_path);
         create_parent_dir(target)?;
         let parent = target.parent().ok_or_else(|| {
@@ -84,7 +84,7 @@ impl Mihoto {
         })?;
         let staged = NamedTempFile::new_in(parent)?;
         extract_gzip(
-            temp_file.path(),
+            archive.path(),
             staged.path().to_string_lossy().as_ref(),
             DETAIL_PREFIX.cyan(),
         )?;
@@ -95,15 +95,32 @@ impl Mihoto {
         // Linux refuses to execute a file while a writable descriptor is still open.
         let staged = staged.into_temp_path();
 
-        // Reject unusable cores before touching either the installed binary or service.
-        installed_mihomo_version(staged.to_string_lossy().as_ref())?
+        let version = installed_mihomo_version(staged.to_string_lossy().as_ref())?
             .context("staged Mihomo core did not report a version")?;
+        Ok(StagedBinary {
+            path: staged,
+            version,
+        })
+    }
+
+    async fn install_binary_with_program(
+        &self,
+        binary: StagedBinary,
+        systemctl_program: &Path,
+        health_delay: Duration,
+        activate: bool,
+    ) -> Result<StageStatus> {
+        let staged = binary.path;
+        let target = Path::new(&self.mihomo_target_binary_path);
         let config_path = Path::new(&self.mihomo_target_config_path);
         if config_path.exists() || activate {
             self.validate_config_with_binary(&staged, config_path)?;
         }
 
         let backup = if target.exists() {
+            let parent = staged
+                .parent()
+                .context("staged Mihomo binary has no parent")?;
             let backup = NamedTempFile::new_in(parent)?;
             fs::copy(target, backup.path())?;
             backup.as_file().sync_all()?;
@@ -250,16 +267,10 @@ impl Mihoto {
         let temp_path = temp_file.path();
 
         // Download mihomo binary first (before stopping service)
-        download_file(
-            client,
-            &resolved_binary.url,
-            temp_path,
-            &self.config.mihoto_user_agent,
-        )
-        .await?;
+        download_file(client, &resolved_binary.url, temp_path, None).await?;
 
         self.install_binary_with_program(
-            temp_file,
+            self.stage_binary(&temp_file)?,
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
             true,
@@ -268,7 +279,7 @@ impl Mihoto {
     }
 }
 
-fn installed_mihomo_version(binary_path: &str) -> Result<Option<String>> {
+pub(super) fn installed_mihomo_version(binary_path: &str) -> Result<Option<String>> {
     let output = core_command_output(Command::new(binary_path).arg("-v"))
         .with_context(|| format!("failed to run `{binary_path} -v`"))?;
 
@@ -408,7 +419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_and_install_downloaded_binary_then_skip_existing_target() {
+    async fn fresh_init_sends_staged_core_version_before_installing_binary() {
         let server = MockServer::start().await;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         let binary = b"#!/bin/sh\nprintf 'Mihomo Meta v2.0.0\\n'\n";
@@ -416,8 +427,15 @@ mod tests {
         let body = encoder.finish().unwrap();
         Mock::given(method("GET"))
             .and(path("/mihomo.gz"))
-            .and(header("user-agent", "mihoto-test"))
+            .and(header("user-agent", "mihomo/unknown"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/config.yaml"))
+            .and(header("user-agent", "mihomo/v2.0.0"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("rules:\n  - MATCH,DIRECT\n"))
             .expect(1)
             .mount(&server)
             .await;
@@ -427,17 +445,27 @@ mod tests {
         let config = Config {
             mihomo_binary_path: target.to_string_lossy().into_owned(),
             remote_mihomo_binary_url: Some(format!("{}/mihomo.gz", server.uri())),
-            mihoto_user_agent: "mihoto-test".to_string(),
+            mihomo_config_root: dir.path().join("config").display().to_string(),
+            config_url: format!("{}/config.yaml", server.uri()),
             ..Config::default()
         };
         let mihoto = Mihoto::from_config(config);
+        let client = mihoto.download_client().unwrap();
         let plan = mihoto
-            .prepare_binary(&Client::new(), false, Some("invalid-but-unused"))
+            .prepare_binary(&client, false, Some("invalid-but-unused"))
             .await
             .unwrap();
         let BinaryPlan::Install(handle) = plan else {
             panic!("missing target should schedule installation");
         };
+        assert!(matches!(
+            mihoto
+                .ensure_remote_config(&client, false, Some(&handle))
+                .await
+                .unwrap(),
+            StageStatus::Installed
+        ));
+        assert!(!target.exists());
         assert!(matches!(
             mihoto.install_binary(handle).await.unwrap(),
             StageStatus::Installed
@@ -449,7 +477,7 @@ mod tests {
         );
 
         assert!(matches!(
-            mihoto.prepare_binary(&Client::new(), false, None).await.unwrap(),
+            mihoto.prepare_binary(&client, false, None).await.unwrap(),
             BinaryPlan::Skip(reason) if reason.contains(target.to_str().unwrap())
         ));
     }
@@ -576,10 +604,15 @@ esac
             if !compressed {
                 download.write_all(&contents).unwrap();
             }
-            let error = mihoto
-                .install_binary_with_program(download, &program, Duration::ZERO, true)
-                .await
-                .unwrap_err();
+            let result = match mihoto.stage_binary(&download) {
+                Ok(staged) => {
+                    mihoto
+                        .install_binary_with_program(staged, &program, Duration::ZERO, true)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let error = result.unwrap_err();
             assert!(format!("{error:#}").contains(expected), "{error:#}");
             assert_eq!(
                 fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
@@ -605,8 +638,9 @@ esac
                 fs::remove_file(&mihoto.mihomo_target_config_path).unwrap();
             }
             let bytes = candidate(0);
+            let staged = mihoto.stage_binary(&archive(&bytes)).unwrap();
             mihoto
-                .install_binary_with_program(archive(&bytes), &program, Duration::ZERO, activate)
+                .install_binary_with_program(staged, &program, Duration::ZERO, activate)
                 .await
                 .unwrap();
             assert_eq!(fs::read(&mihoto.mihomo_target_binary_path).unwrap(), bytes);
@@ -639,8 +673,9 @@ esac
             let mihoto = installation(dir.path(), true);
             let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
             let program = service(dir.path(), active, failure);
+            let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
             let error = mihoto
-                .install_binary_with_program(archive(&candidate(0)), &program, Duration::ZERO, true)
+                .install_binary_with_program(staged, &program, Duration::ZERO, true)
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -678,8 +713,9 @@ esac
         let mihoto = installation(dir.path(), true);
         let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
         let program = service(dir.path(), true, "replace");
+        let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
         let error = mihoto
-            .install_binary_with_program(archive(&candidate(0)), &program, Duration::ZERO, true)
+            .install_binary_with_program(staged, &program, Duration::ZERO, true)
             .await
             .unwrap_err();
         assert!(

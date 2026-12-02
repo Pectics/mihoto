@@ -14,7 +14,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 use reqwest::Client;
-use tempfile::NamedTempFile;
+use tempfile::TempPath;
 
 pub(super) const SERVICE_HEALTH_DELAY: Duration = Duration::from_secs(5);
 
@@ -28,10 +28,10 @@ pub struct Mihoto {
     pub mihomo_target_service_path: String,
 }
 
-/// Download result retained between the init download and installation phases.
-pub enum BinaryPlan {
-    Skip(String),
-    Install(NamedTempFile),
+/// Executable retained between the init download and installation phases.
+pub(crate) struct StagedBinary {
+    path: TempPath,
+    version: String,
 }
 
 #[cfg(test)]

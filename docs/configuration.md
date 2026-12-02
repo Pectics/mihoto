@@ -23,7 +23,6 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `mihoto_binary_path` | `string` | `"/usr/local/bin/mihoto"` | **Required, absolute path.** Executable invoked by `mihoto-update.service` and removed by `mihoto uninstall --purge`. |
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
 | `mihomo_config_root` | `string` | `"/etc/mihomo"` | **Required, absolute path.** Working directory (`0750`) holding `config.yaml` (`0600`), GeoData files, and relative `external_ui` directories. |
-| `mihoto_user_agent` | `string` | `"mihoto"` | HTTP `User-Agent` header sent when fetching subscriptions, Mihomo releases, GeoData, and UI archives. |
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
 | `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
 

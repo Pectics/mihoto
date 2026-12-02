@@ -22,11 +22,7 @@ pub struct ResolvedBinary {
 /// Fetches the latest Mihomo version from GitHub based on the release channel.
 ///
 /// Retries up to 3 attempts total with exponential backoff on any failure.
-pub async fn fetch_latest_version(
-    client: &Client,
-    channel: &MihomoChannel,
-    user_agent: &str,
-) -> Result<String> {
+async fn fetch_latest_version(client: &Client, channel: &MihomoChannel) -> Result<String> {
     let url = match channel {
         MihomoChannel::Stable => STABLE_VERSION_URL,
         MihomoChannel::Alpha => ALPHA_VERSION_URL,
@@ -45,17 +41,16 @@ pub async fn fetch_latest_version(
                     MAX_RETRIES
                 );
             }
-            fetch_latest_version_once(client, url, user_agent).await
+            fetch_latest_version_once(client, url).await
         }
     })
     .await
 }
 
-async fn fetch_latest_version_once(client: &Client, url: &str, user_agent: &str) -> Result<String> {
+async fn fetch_latest_version_once(client: &Client, url: &str) -> Result<String> {
     let resolved_url = resolve_download_url(url);
     let response = client
         .get(resolved_url.as_ref())
-        .header("User-Agent", user_agent)
         .send()
         .await
         .with_context(|| format!("failed to fetch version from '{}'", resolved_url.as_ref()))?;
@@ -240,7 +235,7 @@ pub async fn resolve_binary(
         format!("linux-{arch}").bold()
     );
 
-    let version = fetch_latest_version(client, channel, &config.mihoto_user_agent).await?;
+    let version = fetch_latest_version(client, channel).await?;
 
     println!(
         "{} Found mihomo version: {}",
@@ -341,21 +336,21 @@ mod tests {
     #[tokio::test]
     async fn version_response_is_trimmed_and_validated() {
         let server = MockServer::start().await;
+        let client = Client::builder()
+            .user_agent("mihomo/v1.2.3")
+            .build()
+            .unwrap();
         Mock::given(method("GET"))
             .and(path("/version.txt"))
-            .and(header("user-agent", "mihoto-test"))
+            .and(header("user-agent", "mihomo/v1.2.3"))
             .respond_with(ResponseTemplate::new(200).set_body_string("  v1.2.3\n"))
             .expect(1)
             .mount(&server)
             .await;
         assert_eq!(
-            fetch_latest_version_once(
-                &Client::new(),
-                &format!("{}/version.txt", server.uri()),
-                "mihoto-test"
-            )
-            .await
-            .unwrap(),
+            fetch_latest_version_once(&client, &format!("{}/version.txt", server.uri()))
+                .await
+                .unwrap(),
             "v1.2.3"
         );
 
@@ -364,28 +359,24 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string(" \n"))
             .mount(&server)
             .await;
-        assert!(fetch_latest_version_once(
-            &Client::new(),
-            &format!("{}/empty", server.uri()),
-            "mihoto-test"
-        )
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("empty version"));
+        assert!(
+            fetch_latest_version_once(&client, &format!("{}/empty", server.uri()))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("empty version")
+        );
 
         Mock::given(method("GET"))
             .and(path("/failure"))
             .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;
-        assert!(fetch_latest_version_once(
-            &Client::new(),
-            &format!("{}/failure", server.uri()),
-            "mihoto-test"
-        )
-        .await
-        .is_err());
+        assert!(
+            fetch_latest_version_once(&client, &format!("{}/failure", server.uri()))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

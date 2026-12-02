@@ -20,8 +20,7 @@ use clap_complete::{
 };
 use colored::Colorize;
 use dialoguer::Confirm;
-use reqwest::Client;
-use std::{io, path::Path, process::Command, time::Duration};
+use std::{io, path::Path, process::Command};
 
 pub(crate) async fn run() -> Result<()> {
     let args = Args::parse();
@@ -88,16 +87,12 @@ pub(crate) async fn run() -> Result<()> {
         anyhow::bail!("this command requires root; run it with sudo");
     }
 
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(30))
-        .build()?;
-
     // Handle Init and Setup before constructing Mihoto, which requires a valid config.
     if let Some(Commands::Init { force, arch, yes }) = &args.command {
         let config = init_ui::bootstrap_config(&args.mihoto_config, *yes)?;
         config::validate_config(&config)?;
         let mihoto = Mihoto::from_config(config.clone());
+        let client = mihoto.download_client()?;
         return init::run(
             &args.mihoto_config,
             &config,
@@ -129,6 +124,7 @@ pub(crate) async fn run() -> Result<()> {
             ui,
         }) => {
             let mihoto = mihoto.as_ref().expect("update requires config");
+            let client = mihoto.download_client()?;
             println!("{} update initiated", "mihoto:".cyan().bold());
             update::run(
                 &(mihoto, &client),

@@ -11,13 +11,13 @@ pub(crate) async fn fetch_config(
     client: &Client,
     source: &str,
     destination: &Path,
-    user_agent: &str,
+    user_agent: impl FnOnce() -> Result<String>,
 ) -> Result<()> {
     let Some((_, rest)) = source
         .split_once(':')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
     else {
-        return download_file(client, source, destination, user_agent).await;
+        return download_file(client, source, destination, Some(&user_agent()?)).await;
     };
     if !rest.starts_with('/') {
         bail!("file URL must use an absolute path, for example file:///etc/mihoto-nodes.yaml");
@@ -69,7 +69,7 @@ mod tests {
             format!("FILE://localhost{}", url.path()),
         ] {
             let staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
-            fetch_config(&Client::new(), &address, staged.path(), "unused")
+            fetch_config(&Client::new(), &address, staged.path(), || unreachable!())
                 .await
                 .unwrap();
             assert_eq!(fs::read(staged.path()).unwrap(), contents);
@@ -102,7 +102,7 @@ mod tests {
                 .to_string(),
         ] {
             assert!(
-                fetch_config(&Client::new(), &source, &destination, "unused")
+                fetch_config(&Client::new(), &source, &destination, || unreachable!())
                     .await
                     .is_err(),
                 "{source}"

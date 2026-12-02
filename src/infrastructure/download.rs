@@ -18,6 +18,10 @@ pub const MAX_RETRIES: usize = 3;
 pub const DETAIL_PREFIX: &str = "   ";
 pub const MIHOTO_GITHUB_MIRROR_ENV: &str = "MIHOTO_GITHUB_MIRROR";
 
+pub(super) fn mihomo_user_agent(version: Option<&str>) -> String {
+    format!("mihomo/{}", version.unwrap_or("unknown"))
+}
+
 /// Shared retry strategy for HTTP operations.
 ///
 /// Yields up to [`MAX_RETRIES`] retries (so up to `MAX_RETRIES + 1` total attempts) with
@@ -83,7 +87,7 @@ pub async fn download_file(
     client: &Client,
     url: &str,
     path: &Path,
-    user_agent: &str,
+    user_agent: Option<&str>,
 ) -> Result<()> {
     let mut attempt = 0usize;
     Retry::spawn(retry_strategy(), || {
@@ -121,7 +125,7 @@ async fn download_file_once(
     client: &Client,
     url: &str,
     path: &Path,
-    user_agent: &str,
+    user_agent: Option<&str>,
 ) -> Result<()> {
     let resolved_url = resolve_download_url(url);
 
@@ -129,9 +133,11 @@ async fn download_file_once(
     create_parent_dir(path)?;
 
     // Create shared http client for multiple downloads when possible
-    let res = client
-        .get(resolved_url.as_ref())
-        .header("User-Agent", user_agent)
+    let mut request = client.get(resolved_url.as_ref());
+    if let Some(agent) = user_agent {
+        request = request.header(reqwest::header::USER_AGENT, agent);
+    }
+    let res = request
         .send()
         .await
         .with_context(|| format!("failed to GET from '{}'", resolved_url.as_ref()))?;
@@ -283,7 +289,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/asset"))
-            .and(header("user-agent", "mihoto-test"))
+            .and(header("user-agent", "mihomo/v1.2.3"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"new contents"))
             .expect(1)
             .mount(&server)
@@ -291,11 +297,15 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("nested/asset");
+        let client = Client::builder()
+            .user_agent("mihomo/unknown")
+            .build()
+            .unwrap();
         download_file_once(
-            &Client::new(),
+            &client,
             &format!("{}/asset", server.uri()),
             &target,
-            "mihoto-test",
+            Some("mihomo/v1.2.3"),
         )
         .await
         .unwrap();
@@ -317,7 +327,7 @@ mod tests {
             &Client::new(),
             &format!("{}/missing", server.uri()),
             &target,
-            "mihoto-test",
+            None,
         )
         .await
         .is_err());

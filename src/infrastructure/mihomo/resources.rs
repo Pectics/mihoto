@@ -33,7 +33,7 @@ impl Mihoto {
                         .as_deref()
                         .context("`geox_url.geoip` is required for GeoIP downloads in dat mode")?,
                     &geoip_path,
-                    &self.config.mihoto_user_agent,
+                    None,
                 )
                 .await?;
             }
@@ -44,7 +44,7 @@ impl Mihoto {
                         "`geox_url.geosite` is required for GeoSite downloads in dat mode",
                     )?,
                     &geosite_path,
-                    &self.config.mihoto_user_agent,
+                    None,
                 )
                 .await?;
             }
@@ -60,7 +60,7 @@ impl Mihoto {
                     .as_deref()
                     .context("`geox_url.mmdb` is required for MMDB downloads")?,
                 &mmdb_path,
-                &self.config.mihoto_user_agent,
+                None,
             )
             .await?;
         }
@@ -83,14 +83,7 @@ impl Mihoto {
                 ui.as_config_value()
             )));
         }
-        install_ui(
-            client,
-            ui,
-            &target_dir,
-            &self.config.mihoto_user_agent,
-            DETAIL_PREFIX.cyan(),
-        )
-        .await?;
+        install_ui(client, ui, &target_dir, DETAIL_PREFIX.cyan()).await?;
         Ok(StageStatus::Installed)
     }
 
@@ -112,14 +105,7 @@ impl Mihoto {
             return Ok(StageStatus::Skipped("`external_ui` undefined".to_string()));
         };
 
-        install_ui(
-            client,
-            ui,
-            &target_dir,
-            &self.config.mihoto_user_agent,
-            DETAIL_PREFIX.cyan(),
-        )
-        .await?;
+        install_ui(client, ui, &target_dir, DETAIL_PREFIX.cyan()).await?;
         Ok(StageStatus::Installed)
     }
 }
@@ -128,9 +114,10 @@ impl Mihoto {
 mod tests {
     use super::*;
     use crate::domain::{config::Config, mihomo_config::GeoxUrl};
+    use crate::infrastructure::mihomo::tests::fake_mihomo;
     use std::fs;
     use wiremock::{
-        matchers::{method, path},
+        matchers::{header, method, path},
         Mock, MockServer, ResponseTemplate,
     };
 
@@ -249,6 +236,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/country.mmdb"))
+            .and(header("user-agent", "mihomo/v1.19.0"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"new mmdb"))
             .expect(1)
             .mount(&server)
@@ -256,12 +244,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("country.mmdb"), "existing").unwrap();
         let mut mihoto = mihoto_with_root(dir.path());
+        mihoto.mihomo_target_binary_path = fake_mihomo(dir.path(), 0).display().to_string();
         mihoto.config.mihomo_config.geodata_mode = Some(false);
         mihoto.config.mihomo_config.geox_url = Some(GeoxUrl {
             mmdb: Some(format!("{}/country.mmdb", server.uri())),
             ..GeoxUrl::default()
         });
-        let client = Client::new();
+        let client = mihoto.download_client().unwrap();
 
         assert!(matches!(
             mihoto.ensure_geodata(&client, false).await.unwrap(),
