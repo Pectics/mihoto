@@ -60,13 +60,13 @@ done
 
 printf '%s\n' "$url" >> "$MIHOTO_CURL_LOG"
 case "$url" in
-	"${MIHOTO_MIRROR_PREFIX}https://api.github.com/repos/Pectics/mihoto/releases/latest")
+	"https://api.github.com/repos/Pectics/mihoto/releases/latest")
 		cat "$MIHOTO_INSTALLER_FIXTURES/v1.0.0.json" > "$output"
 		;;
-	"${MIHOTO_MIRROR_PREFIX}https://api.github.com/repos/Pectics/mihoto/releases/tags/v1.0.0-rc.1")
+	"https://api.github.com/repos/Pectics/mihoto/releases/tags/v1.0.0-rc.1")
 		cat "$MIHOTO_INSTALLER_FIXTURES/v1.0.0-rc.1.json" > "$output"
 		;;
-	"${MIHOTO_MIRROR_PREFIX}https://github.com/Pectics/mihoto/releases/download/"*)
+	"https://github.com/Pectics/mihoto/releases/download/"* | "http://mirror.example/""https://github.com/Pectics/mihoto/releases/download/"*)
 		archive=${url##*/}
 		case "$archive" in
 			*.tar.gz) cat "$MIHOTO_INSTALLER_FIXTURES/$archive" > "$output" ;;
@@ -91,7 +91,6 @@ run_install() {
 		MIHOTO_CURL_LOG="$curl_log" \
 		MIHOTO_INSTALLER_FIXTURES="$fixtures" \
 		MIHOTO_INSTALL_TEST_ROOT="$install_root" \
-		MIHOTO_MIRROR_PREFIX="${MIHOTO_MIRROR_PREFIX:-}" \
 		sh install.sh "$@"
 }
 
@@ -104,25 +103,35 @@ run_install --version "$pinned_tag"
 test -x "$old_binary"
 assert_requests "$api_base/tags/$pinned_tag" "$download_base/$pinned_tag/$pinned_asset"
 
-MIHOTO_MIRROR_PREFIX="$mirror/" run_install --mirror "$mirror/"
+run_install --mirror "$mirror/"
 "$old_binary" --version | grep -Fqx "mihoto ${latest_tag#v}"
-assert_requests "$mirror/$api_base/latest" "$mirror/$download_base/$latest_tag/$latest_asset"
+assert_requests "$api_base/latest" "$mirror/$download_base/$latest_tag/$latest_asset"
 
 mv "$fixtures/$latest_tag.json" "$fixtures/latest.backup.json"
-if MIHOTO_MIRROR_PREFIX="$mirror/" run_install --mirror "$mirror"; then
-	echo 'installer unexpectedly succeeded without mirrored metadata' >&2
+if run_install --mirror "$mirror"; then
+	echo 'installer unexpectedly succeeded without direct GitHub metadata' >&2
 	exit 1
 fi
-assert_requests "$mirror/$api_base/latest"
+assert_requests "$api_base/latest"
 "$old_binary" --version | grep -Fqx "mihoto ${latest_tag#v}"
 mv "$fixtures/latest.backup.json" "$fixtures/$latest_tag.json"
 
+cp "$fixtures/$latest_asset" "$fixtures/unmodified.tar.gz"
+printf '%s\n' corrupted >> "$fixtures/$latest_asset"
+if run_install --mirror "$mirror"; then
+	echo 'installer accepted a mirror archive with the wrong checksum' >&2
+	exit 1
+fi
+assert_requests "$api_base/latest" "$mirror/$download_base/$latest_tag/$latest_asset"
+"$old_binary" --version | grep -Fqx "mihoto ${latest_tag#v}"
+mv "$fixtures/unmodified.tar.gz" "$fixtures/$latest_asset"
+
 mv "$fixtures/$latest_asset" "$fixtures/latest.backup.tar.gz"
-if MIHOTO_MIRROR_PREFIX="$mirror/" run_install --mirror "$mirror"; then
+if run_install --mirror "$mirror"; then
 	echo 'installer unexpectedly succeeded without a mirrored archive' >&2
 	exit 1
 fi
-assert_requests "$mirror/$api_base/latest" "$mirror/$download_base/$latest_tag/$latest_asset"
+assert_requests "$api_base/latest" "$mirror/$download_base/$latest_tag/$latest_asset"
 "$old_binary" --version | grep -Fqx "mihoto ${latest_tag#v}"
 
 cp "$fixtures/$pinned_tag.json" "$fixtures/pinned.backup.json"
@@ -149,7 +158,7 @@ fi
 assert_requests "$api_base/tags/$pinned_tag" "$download_base/$pinned_tag/$pinned_asset"
 "$old_binary" --version | grep -Fqx "mihoto ${latest_tag#v}"
 
-if MIHOTO_TEST_UNAME_MACHINE=riscv64 run_install --version "$pinned_tag"; then
+if (MIHOTO_TEST_UNAME_MACHINE=riscv64 run_install --version "$pinned_tag"); then
 	echo 'installer accepted an unsupported architecture' >&2
 	exit 1
 fi
@@ -180,8 +189,8 @@ cp "$fixtures/pinned.backup.json" "$fixtures/$pinned_tag.json"
 apt_log="$temp_dir/apt.log"
 test_jq=$(command -v jq)
 for attempt in bootstrap reuse; do
-	if ! PATH="$bootstrap_bin" MIHOTO_APT_LOG="$apt_log" MIHOTO_TEST_JQ="$test_jq" \
-		run_install --version "$pinned_tag"; then
+	if ! (PATH="$bootstrap_bin" MIHOTO_APT_LOG="$apt_log" MIHOTO_TEST_JQ="$test_jq" \
+		run_install --version "$pinned_tag"); then
 		echo "installer failed to $attempt jq" >&2
 		exit 1
 	fi

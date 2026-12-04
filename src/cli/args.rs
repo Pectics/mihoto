@@ -23,15 +23,15 @@ pub enum Commands {
     },
     /// Update Mihomo components
     Update {
-        #[arg(long)]
+        #[arg(long, group = "update_component")]
         config: bool,
-        #[arg(long)]
+        #[arg(long, group = "update_component")]
         ui: bool,
-        #[arg(long)]
+        #[arg(long, group = "update_component")]
         core: bool,
-        #[arg(long)]
+        #[arg(long, group = "update_component")]
         geodata: bool,
-        #[arg(long, conflicts_with_all = ["config", "ui", "core", "geodata"])]
+        #[arg(long, group = "update_component")]
         all: bool,
         #[arg(long)]
         arch: Option<String>,

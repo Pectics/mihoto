@@ -38,7 +38,7 @@ where
     // swap is deferred to the "install binary" stage after all downloads finish.
 
     report.begin("mihomo binary", Some("downloading mihomo binary"));
-    let staged_binary = match operations.prepare_binary(force, arch).await {
+    let mut staged_binary = match operations.prepare_binary(force, arch).await {
         Ok(BinaryPlan::Install(temp)) => {
             report.record("mihomo binary", StageStatus::Installed);
             Some(temp)
@@ -53,13 +53,22 @@ where
         }
     };
 
-    report
-        .run(
+    if report.stage_failed("mihomo binary") {
+        report.record(
+            "remote config",
+            StageStatus::Skipped("core preparation failed".to_string()),
+        );
+    } else {
+        report.begin(
             "remote config",
             Some("fetching and merging subscription config"),
-            || operations.ensure_remote_config(force, staged_binary.as_ref()),
-        )
-        .await;
+        );
+        let status = operations
+            .ensure_remote_config(force, staged_binary.as_mut())
+            .await
+            .unwrap_or_else(StageStatus::Failed);
+        report.record("remote config", status);
+    }
     report
         .run("geodata", Some("downloading geodata"), || {
             operations.ensure_geodata(force)
@@ -95,16 +104,21 @@ where
         report.record("update timer", skip());
     } else {
         report.begin("install binary", Some("installing mihomo binary"));
-        let install_status = match staged_binary {
-            None => StageStatus::Skipped("nothing to install".to_string()),
+        let (install_status, backup) = match staged_binary {
+            None => (StageStatus::Skipped("nothing to install".to_string()), None),
             Some(temp) => match operations.install_binary(temp).await {
-                Ok(s) => s,
-                Err(e) => StageStatus::Failed(e),
+                Ok(backup) => (StageStatus::Installed, Some(backup)),
+                Err(e) => (StageStatus::Failed(e), None),
             },
         };
         report.record("install binary", install_status);
 
-        if !report.stage_failed("install binary") {
+        if backup.is_some() {
+            report.record(
+                "config validation",
+                StageStatus::Skipped("validated before install".to_string()),
+            );
+        } else if !report.stage_failed("install binary") {
             report.begin(
                 "config validation",
                 Some("validating config with the installed Mihomo core"),
@@ -175,6 +189,20 @@ where
                 }
             }
         }
+        if let Some(backup) = backup.filter(|_| {
+            report.stage_failed("systemd service") || report.stage_failed("service start")
+        }) {
+            report
+                .run(
+                    "rollback",
+                    Some("restoring the previous core and config"),
+                    || async {
+                        operations.rollback_binary_install(backup).await?;
+                        Ok(StageStatus::Installed)
+                    },
+                )
+                .await;
+        }
     }
 
     report.print("init summary");
@@ -212,6 +240,7 @@ mod tests {
 
     impl InitOperations for FakeOperations {
         type BinaryHandle = &'static str;
+        type InstallBackup = ();
 
         fn prepare_binary(
             &self,
@@ -225,16 +254,20 @@ mod tests {
         fn install_binary(
             &self,
             _handle: Self::BinaryHandle,
-        ) -> impl Future<Output = Result<StageStatus>> {
-            ready(self.status("install binary"))
+        ) -> impl Future<Output = Result<Self::InstallBackup>> {
+            ready(self.status("install binary").map(|_| ()))
+        }
+
+        fn rollback_binary_install(&self, _backup: ()) -> impl Future<Output = Result<()>> {
+            ready(self.status("rollback").map(|_| ()))
         }
 
         fn ensure_remote_config(
             &self,
             _force: bool,
-            binary: Option<&Self::BinaryHandle>,
+            binary: Option<&mut Self::BinaryHandle>,
         ) -> impl Future<Output = Result<StageStatus>> {
-            assert_eq!(binary.copied(), Some("binary"));
+            assert_eq!(binary.map(|handle| *handle), Some("binary"));
             self.calls.borrow_mut().push("remote config");
             ready(if self.fail_remote {
                 Err(anyhow::anyhow!("remote failed"))
@@ -311,7 +344,6 @@ mod tests {
                 "geodata",
                 "ui",
                 "install binary",
-                "validate",
                 "service",
                 "service running",
                 "timer"
@@ -377,6 +409,7 @@ mod branch_tests {
 
     impl InitOperations for ScenarioOperations {
         type BinaryHandle = &'static str;
+        type InstallBackup = ();
 
         fn prepare_binary(
             &self,
@@ -398,18 +431,22 @@ mod branch_tests {
         fn install_binary(
             &self,
             handle: Self::BinaryHandle,
-        ) -> impl Future<Output = Result<StageStatus>> {
+        ) -> impl Future<Output = Result<Self::InstallBackup>> {
             assert_eq!(handle, "binary handle");
-            ready(self.status("install"))
+            ready(self.status("install").map(|_| ()))
+        }
+
+        fn rollback_binary_install(&self, _backup: ()) -> impl Future<Output = Result<()>> {
+            ready(self.status("rollback").map(|_| ()))
         }
 
         fn ensure_remote_config(
             &self,
             force: bool,
-            binary: Option<&Self::BinaryHandle>,
+            binary: Option<&mut Self::BinaryHandle>,
         ) -> impl Future<Output = Result<StageStatus>> {
             assert_eq!(
-                binary.copied(),
+                binary.map(|handle| *handle),
                 (!self.skip_binary && self.fail_on != Some("prepare")).then_some("binary handle")
             );
             self.calls
@@ -551,10 +588,14 @@ mod branch_tests {
             )
             .await
             .is_err());
-            assert_eq!(operations.calls.borrow().len(), 4);
-            assert!(operations.calls.borrow()[1].starts_with("remote"));
-            assert!(operations.calls.borrow()[2].starts_with("geodata"));
-            assert!(operations.calls.borrow()[3].starts_with("ui"));
+            let calls = operations.calls.borrow();
+            assert_eq!(calls.len(), if failure == "prepare" { 3 } else { 4 });
+            assert_eq!(
+                calls.iter().any(|call| call.starts_with("remote")),
+                failure == "remote"
+            );
+            assert!(calls[calls.len() - 2].starts_with("geodata"));
+            assert!(calls[calls.len() - 1].starts_with("ui"));
             assert_eq!(log.borrow().dashboard, 1);
             assert!(log.borrow().summaries[0]
                 .iter()
@@ -567,11 +608,11 @@ mod branch_tests {
         for (failure, expected_last_call) in [
             ("install", "install"),
             ("validate", "validate"),
-            ("service", "service"),
-            ("service running", "service running"),
+            ("service", "rollback"),
+            ("service running", "rollback"),
             ("timer", "timer:/etc/mihoto.toml"),
         ] {
-            let operations = ScenarioOperations::new(Some(failure), false);
+            let operations = ScenarioOperations::new(Some(failure), failure == "validate");
             let (events, log) = events();
             let result = run(
                 "/etc/mihoto.toml",

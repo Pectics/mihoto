@@ -12,7 +12,7 @@ use anyhow::{anyhow, Result};
 use colored::Colorize;
 use tempfile::NamedTempFile;
 
-use super::{Mihoto, StageStatus};
+use super::{core::restore_file, Mihoto, ServiceBackup, StageStatus, SERVICE_HEALTH_DELAY};
 
 impl Mihoto {
     /// Write the systemd unit file.  Skips if the file already exists with identical content.
@@ -68,19 +68,42 @@ impl Mihoto {
             ));
         }
 
+        if !is_active {
+            let program = Path::new("systemctl");
+            let restarts =
+                Systemctl::property_u64_with_program(program, "mihomo.service", "NRestarts")?;
+            Systemctl::with_program(program)
+                .start("mihomo.service")
+                .execute()?;
+            self.verify_service_with_program(program, SERVICE_HEALTH_DELAY, restarts)
+                .await?;
+        }
         if !is_enabled {
             Systemctl::new().enable("mihomo.service").execute()?;
-        }
-        if !is_active {
-            Systemctl::new().start("mihomo.service").execute()?;
         }
         Ok(StageStatus::Installed)
     }
 
-    pub async fn restart_service(&self) -> Result<StageStatus> {
-        println!("{} Restarting mihomo.service...", DETAIL_PREFIX.cyan());
-        Systemctl::new().restart("mihomo.service").execute()?;
-        Ok(StageStatus::Installed)
+    pub(super) fn restore_service_backup(
+        &self,
+        backup: ServiceBackup,
+        program: &Path,
+    ) -> Result<()> {
+        let path = Path::new(&self.mihomo_target_service_path);
+        let enabled = Systemctl::is_enabled_with_program(program, "mihomo.service");
+        if enabled && !backup.was_enabled {
+            Systemctl::with_program(program)
+                .disable_now("mihomo.service")
+                .execute()?;
+        }
+        restore_file(backup.unit, path, "old service unit")?;
+        Systemctl::with_program(program).daemon_reload().execute()?;
+        if !enabled && backup.was_enabled {
+            Systemctl::with_program(program)
+                .enable("mihomo.service")
+                .execute()?;
+        }
+        Ok(())
     }
 }
 

@@ -1,11 +1,12 @@
 use crate::infrastructure::download::{download_file, DETAIL_PREFIX};
 use crate::infrastructure::ui::install_ui;
 
-use std::path::Path;
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
 use reqwest::Client;
+use tempfile::NamedTempFile;
 
 use super::{Mihoto, StageStatus};
 
@@ -19,50 +20,41 @@ impl Mihoto {
         let geodata_mode = self.config.mihomo_config.geodata_mode.unwrap_or(false);
         let config_root = Path::new(&self.mihomo_target_config_root);
 
-        if geodata_mode {
-            let geoip_path = config_root.join("geoip.dat");
-            let geosite_path = config_root.join("geosite.dat");
-            if !force && geoip_path.exists() && geosite_path.exists() {
-                return Ok(StageStatus::Skipped("geodata present".to_string()));
-            }
-            if force || !geoip_path.exists() {
-                download_file(
-                    client,
-                    geox_url
-                        .geoip
-                        .as_deref()
-                        .context("`geox_url.geoip` is required for GeoIP downloads in dat mode")?,
-                    &geoip_path,
-                    None,
-                )
-                .await?;
-            }
-            if force || !geosite_path.exists() {
-                download_file(
-                    client,
-                    geox_url.geosite.as_deref().context(
-                        "`geox_url.geosite` is required for GeoSite downloads in dat mode",
-                    )?,
-                    &geosite_path,
-                    None,
-                )
-                .await?;
-            }
+        let assets: &[(&str, &str, Option<&str>)] = if geodata_mode {
+            &[
+                ("geoip.dat", "geoip", geox_url.geoip.as_deref()),
+                ("geosite.dat", "geosite", geox_url.geosite.as_deref()),
+            ]
         } else {
-            let mmdb_path = config_root.join("country.mmdb");
-            if !force && mmdb_path.exists() {
-                return Ok(StageStatus::Skipped("geodata present".to_string()));
+            &[("country.mmdb", "mmdb", geox_url.mmdb.as_deref())]
+        };
+
+        let mut staged_assets = Vec::new();
+        for &(name, setting, url) in assets {
+            let target = config_root.join(name);
+            if !force && target.exists() {
+                continue;
             }
-            download_file(
-                client,
-                geox_url
-                    .mmdb
-                    .as_deref()
-                    .context("`geox_url.mmdb` is required for MMDB downloads")?,
-                &mmdb_path,
-                None,
-            )
-            .await?;
+            let url =
+                url.with_context(|| format!("`geox_url.{setting}` is required for {name}"))?;
+            fs::create_dir_all(config_root)?;
+            let staged = NamedTempFile::new_in(config_root)?;
+            download_file(client, url, staged.path(), None).await?;
+            anyhow::ensure!(
+                staged.as_file().metadata()?.len() > 0,
+                "downloaded {name} is empty"
+            );
+            staged.as_file().sync_all()?;
+            staged_assets.push((staged, target));
+        }
+        if staged_assets.is_empty() {
+            return Ok(StageStatus::Skipped("geodata present".to_string()));
+        }
+        for (staged, target) in staged_assets {
+            staged
+                .persist(&target)
+                .map_err(|error| error.error)
+                .with_context(|| format!("failed to install GeoData at {}", target.display()))?;
         }
 
         Ok(StageStatus::Installed)
@@ -229,6 +221,42 @@ mod tests {
             fs::read_to_string(dir.path().join("geosite.dat")).unwrap(),
             "geosite"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_dat_download_preserves_both_installed_files() {
+        let server = MockServer::start().await;
+        Mock::given(path("/geoip.dat"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"new geoip"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/geosite.dat"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("geoip.dat"), "old geoip").unwrap();
+        fs::write(dir.path().join("geosite.dat"), "old geosite").unwrap();
+        let mut mihoto = mihoto_with_root(dir.path());
+        mihoto.config.mihomo_config.geodata_mode = Some(true);
+        mihoto.config.mihomo_config.geox_url = Some(GeoxUrl {
+            geoip: Some(format!("{}/geoip.dat", server.uri())),
+            geosite: Some(format!("{}/geosite.dat", server.uri())),
+            ..GeoxUrl::default()
+        });
+
+        assert!(mihoto.update_geodata(&Client::new()).await.is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("geoip.dat")).unwrap(),
+            "old geoip"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("geosite.dat")).unwrap(),
+            "old geosite"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[tokio::test]

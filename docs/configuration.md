@@ -18,7 +18,8 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `config_url` | `string` | `""` | **Required.** Subscription source: an `http(s)://` URL (plain YAML or Base64-encoded YAML) or a local `file:///absolute/path` URL (host empty or `localhost`, regular file, no `?query` or `#fragment`). |
 | `ui` | `string` | `"metacubexd"` | Dashboard bundle downloaded when `[mihomo_config].external_ui` is set. Accepted values: `"metacubexd"`, `"zashboard"`, `"yacd-meta"`, or `"custom:<tar.gz-url>"`. Custom archives must unpack to a single root directory. |
 | `mihomo_channel` | `string` | `"stable"` | Mihomo GitHub release channel: `"stable"` or `"alpha"`. |
-| `remote_mihomo_binary_url` | `string` | *unset* | Explicit `.gz` URL for the Mihomo core binary. When set to a non-empty string, bypasses GitHub version lookup and architecture detection. |
+| `remote_mihomo_binary_url` | `string` | *unset* | Explicit `.gz` URL for the Mihomo core binary. A non-empty URL bypasses GitHub release lookup and architecture detection and requires `remote_mihomo_binary_sha256`. |
+| `remote_mihomo_binary_sha256` | `string` | *unset* | Trusted SHA-256 digest of the custom compressed archive, as 64 hexadecimal digits. Obtain it independently of the custom download URL and update it when changing archives. |
 | `mihomo_arch` | `string` | *unset* | Overrides automatic Mihomo architecture detection unless `--arch` is passed on the command line. |
 | `mihoto_binary_path` | `string` | `"/usr/local/bin/mihoto"` | **Required, absolute path.** Executable invoked by `mihoto-update.service` and removed by `mihoto uninstall --purge`. |
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
@@ -91,12 +92,15 @@ Additional modeled GeoData keys: `geo_auto_update` (`bool`), `geo_update_interva
 
 | Key Group | Modeled TOML Keys |
 | :--- | :--- |
-| Core & stack | `enable` (`bool`), `device` (`string`), `stack` (`"system"` \| `"gvisor"` \| `"mixed"`), `mtu` (`u32`), `file_descriptor` (`i32`) |
-| Routing & hijack | `dns_hijack` (`array<string>`), `auto_route` (`bool`), `auto_detect_interface` (`bool`), `strict_route` (`bool`), `inet6_address` (`array<string>`), `loopback_address` (`array<string>`) |
+| Core & stack | `enable` (`bool`), `device` (`string`), `stack` (`"system"` \| `"gvisor"` \| `"mixed"` \| `"mips"`), `mtu` (`u32`), `file_descriptor` (`i32`), `congestion_controller` (`string`, only effective with `mips`) |
+| DNS | `dns_mode` (`string`, supports `"disabled"`, `"native"`, and `"hijack"`), `dns_hijack` (`array<string>`) |
+| Routing | `auto_route` (`bool`), `auto_detect_interface` (`bool`), `strict_route` (`bool`), `inet6_address` (`array<string>`), `loopback_address` (`array<string>`) |
 | Route sets | `route_address`, `route_address_set`, `route_exclude_address`, `route_exclude_address_set`, `inet4_route_address`, `inet6_route_address`, `inet4_route_exclude_address`, `inet6_route_exclude_address` (`array<string>`) |
 | Auto-redirect & iproute2 | `iproute2_table_index` (`i32`), `iproute2_rule_index` (`i32`), `auto_redirect` (`bool`), `auto_redirect_input_mark` (`u32`), `auto_redirect_output_mark` (`u32`), `auto_redirect_iproute2_fallback_rule_index` (`i32`) |
 | Interface, UID, port, MAC & Android filters | `include_interface`, `exclude_interface` (`array<string>`); `include_uid`, `exclude_uid` (`array<u32>`); `include_uid_range`, `exclude_uid_range` (`array<string>`); `exclude_src_port`, `exclude_dst_port` (`array<u16>`); `exclude_src_port_range`, `exclude_dst_port_range` (`array<string>`); `include_mac_address`, `exclude_mac_address` (`array<string>`); `include_android_user` (`array<i32>`); `include_package`, `exclude_package` (`array<string>`) |
 | Offload, NAT & timeouts | `gso` (`bool`), `gso_max_size` (`u32`), `recvmsgx` (`bool`), `sendmsgx` (`bool`), `endpoint_independent_nat` (`bool`), `udp_timeout` (`i64`), `icmp_timeout` (`i64`), `disable_icmp_forwarding` (`bool`) |
+
+Mihomo core support starts at v1.19.31 for `stack = "mips"`, v1.19.32 for `congestion_controller`, and v1.19.33 for `dns_mode`. [Mihomo releases](https://github.com/MetaCubeX/mihomo/releases)
 
 ### `[mihomo_config.dns]`
 
@@ -121,6 +125,8 @@ Additional modeled GeoData keys: `geo_auto_update` (`bool`), `geo_update_interva
 - **`[[mihomo_config.listeners]]`**: Array of tables with `name`, `type`, `listen`, `rule`, `proxy` (`string`); `port` (`u16` or range `string`); `routing_mark` (`i32`); `udp` (`bool`).
 
 ## Mihomo Architecture Resolution
+
+For stable and alpha releases, Mihoto verifies the compressed core against the SHA-256 digest from the GitHub release API before extracting or running it. Mirrors can serve the archive while the metadata request goes directly to GitHub.
 
 Unless `remote_mihomo_binary_url` is set, `mihoto` selects the Mihomo release asset (`mihomo-linux-<arch>-<version>.gz`) in the following order:
 

@@ -72,7 +72,7 @@ impl Mihoto {
         Ok(StageStatus::Installed)
     }
 
-    fn backup_current_config(&self) -> Result<Option<NamedTempFile>> {
+    pub(super) fn backup_current_config(&self) -> Result<Option<NamedTempFile>> {
         let target = Path::new(&self.mihomo_target_config_path);
         if !target.exists() {
             return Ok(None);
@@ -84,11 +84,11 @@ impl Mihoto {
         Ok(Some(backup))
     }
 
-    fn restore_config_backup(&self, backup: Option<NamedTempFile>) -> Result<bool> {
+    pub(super) fn restore_config_backup(&self, backup: Option<NamedTempFile>) -> Result<bool> {
         let target = Path::new(&self.mihomo_target_config_path);
         match backup {
             Some(backup) => {
-                backup.persist(target).map_err(|error| error.error)?;
+                super::core::restore_file(Some(backup), target, "old config")?;
                 Ok(true)
             }
             None => {
@@ -226,11 +226,21 @@ impl Mihoto {
         Systemctl::with_program(systemctl_program)
             .restart("mihomo.service")
             .execute()?;
+        self.verify_service_with_program(systemctl_program, health_delay, restarts_before)
+            .await
+    }
+
+    pub(super) async fn verify_service_with_program(
+        &self,
+        systemctl_program: &Path,
+        health_delay: Duration,
+        restarts_before: u64,
+    ) -> Result<()> {
         if !health_delay.is_zero() {
             tokio::time::sleep(health_delay).await;
         }
         if !Systemctl::is_active_with_program(systemctl_program, "mihomo.service") {
-            anyhow::bail!("mihomo.service did not remain active after restart");
+            anyhow::bail!("mihomo.service did not remain active after starting");
         }
         let restarts_after =
             Systemctl::property_u64_with_program(systemctl_program, "mihomo.service", "NRestarts")?;
@@ -303,6 +313,18 @@ impl Mihoto {
     }
 
     pub(super) fn apply_existing_config_atomically(&self) -> Result<bool> {
+        let (staged, changed) =
+            self.stage_existing_config(Path::new(&self.mihomo_target_binary_path))?;
+        let target = Path::new(&self.mihomo_target_config_path);
+        if changed {
+            self.install_staged_config(staged)?;
+        } else {
+            fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(changed)
+    }
+
+    fn stage_existing_config(&self, binary: &Path) -> Result<(NamedTempFile, bool)> {
         self.ensure_config_root_secure()?;
         let target = Path::new(&self.mihomo_target_config_path);
         let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
@@ -312,32 +334,21 @@ impl Mihoto {
             staged.path().to_string_lossy().as_ref(),
             &self.config.mihomo_config,
         )?;
-        self.validate_mihomo_config(staged.path())?;
-        if changed {
-            staged.as_file().sync_all()?;
-            staged.persist(target).map_err(|error| error.error)?;
-        } else {
-            fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(changed)
+        self.validate_config_with_binary(binary, staged.path())?;
+        Ok((staged, changed))
     }
 
-    async fn download_and_install_config(
+    pub(super) async fn stage_downloaded_config(
         &self,
         client: &Client,
-        require_validation: bool,
         staged_binary: Option<&StagedBinary>,
-    ) -> Result<()> {
+    ) -> Result<NamedTempFile> {
         self.ensure_config_root_secure()?;
-        let target = Path::new(&self.mihomo_target_config_path);
         let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
         fetch_config(client, &self.config.config_url, staged.path(), || {
             let version = match staged_binary {
-                // On first init the staged core has not been installed yet.
-                Some(binary) if !Path::new(&self.mihomo_target_binary_path).exists() => {
-                    binary.version.clone()
-                }
-                _ => installed_mihomo_version(&self.mihomo_target_binary_path)?
+                Some(binary) => binary.version.clone(),
+                None => installed_mihomo_version(&self.mihomo_target_binary_path)?
                     .context("installed Mihomo core did not report a version")?,
             };
             Ok(mihomo_user_agent(Some(&version)))
@@ -347,11 +358,18 @@ impl Mihoto {
         try_decode_base64_file_inplace(staged_path.as_ref())?;
         apply_mihomo_override(staged_path.as_ref(), &self.config.mihomo_config)?;
         fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o600))?;
-        if require_validation || Path::new(&self.mihomo_target_binary_path).exists() {
-            self.validate_mihomo_config(staged.path())?;
-        }
+        let binary = staged_binary
+            .map(|binary| binary.path.as_ref())
+            .unwrap_or_else(|| Path::new(&self.mihomo_target_binary_path));
+        self.validate_config_with_binary(binary, staged.path())?;
+        Ok(staged)
+    }
+
+    pub(super) fn install_staged_config(&self, staged: NamedTempFile) -> Result<()> {
         staged.as_file().sync_all()?;
-        staged.persist(target).map_err(|error| error.error)?;
+        staged
+            .persist(&self.mihomo_target_config_path)
+            .map_err(|error| error.error)?;
         Ok(())
     }
 
@@ -361,9 +379,18 @@ impl Mihoto {
         &self,
         client: &Client,
         force: bool,
-        staged_binary: Option<&StagedBinary>,
+        staged_binary: Option<&mut StagedBinary>,
     ) -> Result<StageStatus> {
         let config_path = Path::new(&self.mihomo_target_config_path);
+        if let Some(binary) = staged_binary {
+            let staged = if !force && config_path.exists() {
+                self.stage_existing_config(&binary.path)?.0
+            } else {
+                self.stage_downloaded_config(client, Some(binary)).await?
+            };
+            binary.config = Some(staged);
+            return Ok(StageStatus::Installed);
+        }
         if !force && config_path.exists() {
             // Re-apply TOML overrides onto the cached YAML so user changes take effect.
             let changed = self.apply_existing_config_atomically()?;
@@ -374,13 +401,14 @@ impl Mihoto {
             };
         }
 
-        self.download_and_install_config(client, false, staged_binary)
-            .await?;
+        let staged = self.stage_downloaded_config(client, None).await?;
+        self.install_staged_config(staged)?;
         Ok(StageStatus::Installed)
     }
 
     pub async fn update_config(&self, client: &Client) -> Result<StageStatus> {
-        self.download_and_install_config(client, true, None).await?;
+        let staged = self.stage_downloaded_config(client, None).await?;
+        self.install_staged_config(staged)?;
         println!(
             "{} Updated and applied config overrides",
             DETAIL_PREFIX.cyan()

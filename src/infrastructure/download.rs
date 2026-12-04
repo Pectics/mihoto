@@ -11,7 +11,6 @@ use tokio_retry::{
     strategy::{jitter, ExponentialBackoff},
     Retry,
 };
-use truncatable::Truncatable;
 
 /// Total number of retries attempted on top of the initial request.
 pub const MAX_RETRIES: usize = 3;
@@ -119,8 +118,6 @@ pub async fn download_file(
 /// * https://github.com/mihaigalos/tutorials/blob/800d5acbc333fd4068622e9b3d870cb5b7d34e12/rust/download_with_progressbar/src/main.rs
 /// * https://github.com/console-rs/indicatif/blob/2954b1a24ac5f1900a7861992e4825bff643c9e2/examples/yarnish.rs
 ///
-/// Note: Allow `clippy::unused_io_amount` because we are writing downloaded chunks on the fly.
-#[allow(clippy::unused_io_amount)]
 async fn download_file_once(
     client: &Client,
     url: &str,
@@ -140,20 +137,22 @@ async fn download_file_once(
     let res = request
         .send()
         .await
-        .with_context(|| format!("failed to GET from '{}'", resolved_url.as_ref()))?;
-    res.error_for_status_ref()?;
+        .map_err(reqwest::Error::without_url)
+        .context("failed to send download request")?;
+    res.error_for_status_ref()
+        .map_err(reqwest::Error::without_url)?;
 
     // If content length is not available or 0, use a spinner instead of a progress bar
     let total_size = res.content_length().unwrap_or(0);
     let pb = ProgressBar::new(total_size);
 
     let bar_style = ProgressStyle::with_template(
-        "{prefix:.cyan} Downloading {msg}\n{prefix:.cyan} {elapsed_precise} \
+        "{prefix:.cyan} Downloading\n{prefix:.cyan} {elapsed_precise} \
          [{bar:30.white/cyan}] {bytes}/{total_bytes} ({bytes_per_sec}, {eta})",
     )?
     .progress_chars("-> ");
     let spinner_style = ProgressStyle::with_template(
-        "{prefix:.cyan} Downloading {wide_msg}\n{prefix:.cyan} \
+        "{prefix:.cyan} Downloading\n{prefix:.cyan} \
          {spinner} {elapsed_precise} \u{2014} {bytes_per_sec}",
     )?;
 
@@ -164,12 +163,6 @@ async fn download_file_once(
     }
     pb.set_prefix(DETAIL_PREFIX);
 
-    let truncated_url = Truncatable::from(url)
-        .truncator("...".into())
-        .truncate(64)
-        .underline();
-    pb.set_message(format!("{truncated_url}"));
-
     // Perform the streamed write in a scoped async block so we can clean up the progress bar
     // regardless of success or failure.
     let result: Result<()> = async {
@@ -178,9 +171,11 @@ async fn download_file_once(
         let mut stream = res.bytes_stream();
 
         while let Some(item) = stream.next().await {
-            let chunk = item.with_context(|| "error while downloading file")?;
+            let chunk = item
+                .map_err(reqwest::Error::without_url)
+                .context("error while downloading file")?;
 
-            file.write(&chunk)
+            file.write_all(&chunk)
                 .with_context(|| "error while writing to file")?;
             if total_size != 0 {
                 let new = min(downloaded + (chunk.len() as u64), total_size);
@@ -323,14 +318,18 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("missing");
-        assert!(download_file_once(
+        let error = download_file_once(
             &Client::new(),
-            &format!("{}/missing", server.uri()),
+            &format!("{}/missing?token=example-subscription-token", server.uri()),
             &target,
             None,
         )
         .await
-        .is_err());
+        .unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("404"));
+        assert!(!diagnostic.contains("example-subscription-token"));
+        assert!(!diagnostic.contains("/missing"));
         assert!(!target.exists());
     }
 }
