@@ -178,6 +178,32 @@ mod tests {
     }
 
     #[test]
+    fn strict_config_accepts_and_merges_mips_tun_settings() {
+        let config = Config::from_toml(
+            r#"
+            [mihomo_config.tun]
+            stack = "mips"
+            dns_mode = "hijack"
+            congestion_controller = "bbr"
+            "#,
+        )
+        .unwrap();
+        assert!(config.strict_config_keys);
+
+        let rendered = merge_mihomo_override(
+            "tun:\n  enable: true\n  stack: mixed\n",
+            &config.mihomo_config,
+        )
+        .unwrap()
+        .unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(yaml["tun"]["enable"], true);
+        assert_eq!(yaml["tun"]["stack"], "mips");
+        assert_eq!(yaml["tun"]["dns-mode"], "hijack");
+        assert_eq!(yaml["tun"]["congestion-controller"], "bbr");
+    }
+
+    #[test]
     fn strict_config_keys_rejects_unknown_fields_at_their_paths() {
         for (raw, field) in [
             (

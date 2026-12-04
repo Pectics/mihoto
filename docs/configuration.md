@@ -91,12 +91,15 @@ Additional modeled GeoData keys: `geo_auto_update` (`bool`), `geo_update_interva
 
 | Key Group | Modeled TOML Keys |
 | :--- | :--- |
-| Core & stack | `enable` (`bool`), `device` (`string`), `stack` (`"system"` \| `"gvisor"` \| `"mixed"`), `mtu` (`u32`), `file_descriptor` (`i32`) |
-| Routing & hijack | `dns_hijack` (`array<string>`), `auto_route` (`bool`), `auto_detect_interface` (`bool`), `strict_route` (`bool`), `inet6_address` (`array<string>`), `loopback_address` (`array<string>`) |
+| Core & stack | `enable` (`bool`), `device` (`string`), `stack` (`"system"` \| `"gvisor"` \| `"mixed"` \| `"mips"`), `mtu` (`u32`), `file_descriptor` (`i32`), `congestion_controller` (`string`, only effective with `mips`) |
+| DNS | `dns_mode` (`string`, supports `"disabled"`, `"native"`, and `"hijack"`), `dns_hijack` (`array<string>`) |
+| Routing | `auto_route` (`bool`), `auto_detect_interface` (`bool`), `strict_route` (`bool`), `inet6_address` (`array<string>`), `loopback_address` (`array<string>`) |
 | Route sets | `route_address`, `route_address_set`, `route_exclude_address`, `route_exclude_address_set`, `inet4_route_address`, `inet6_route_address`, `inet4_route_exclude_address`, `inet6_route_exclude_address` (`array<string>`) |
 | Auto-redirect & iproute2 | `iproute2_table_index` (`i32`), `iproute2_rule_index` (`i32`), `auto_redirect` (`bool`), `auto_redirect_input_mark` (`u32`), `auto_redirect_output_mark` (`u32`), `auto_redirect_iproute2_fallback_rule_index` (`i32`) |
 | Interface, UID, port, MAC & Android filters | `include_interface`, `exclude_interface` (`array<string>`); `include_uid`, `exclude_uid` (`array<u32>`); `include_uid_range`, `exclude_uid_range` (`array<string>`); `exclude_src_port`, `exclude_dst_port` (`array<u16>`); `exclude_src_port_range`, `exclude_dst_port_range` (`array<string>`); `include_mac_address`, `exclude_mac_address` (`array<string>`); `include_android_user` (`array<i32>`); `include_package`, `exclude_package` (`array<string>`) |
 | Offload, NAT & timeouts | `gso` (`bool`), `gso_max_size` (`u32`), `recvmsgx` (`bool`), `sendmsgx` (`bool`), `endpoint_independent_nat` (`bool`), `udp_timeout` (`i64`), `icmp_timeout` (`i64`), `disable_icmp_forwarding` (`bool`) |
+
+Mihomo core support starts at v1.19.31 for `stack = "mips"`, v1.19.32 for `congestion_controller`, and v1.19.33 for `dns_mode`. [Mihomo releases](https://github.com/MetaCubeX/mihomo/releases)
 
 ### `[mihomo_config.dns]`
 
