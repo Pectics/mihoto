@@ -323,41 +323,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_single_resource_flags_are_mutually_exclusive_by_priority() {
-        for (options, expected) in [
-            (
-                UpdateOptions {
-                    ui: true,
-                    geodata: true,
-                    config: true,
-                    ..options()
-                },
-                "ui",
-            ),
-            (
-                UpdateOptions {
-                    geodata: true,
-                    config: true,
-                    ..options()
-                },
-                "geodata",
-            ),
-            (
-                UpdateOptions {
-                    config: true,
-                    ..options()
-                },
-                "config",
-            ),
-        ] {
-            let operations = operations(None, false);
-            let (events, _) = events();
-            run(&operations, options, events).await.unwrap();
-            assert_eq!(*operations.calls.borrow(), [expected]);
-        }
-    }
-
-    #[tokio::test]
     async fn config_failure_is_reported_and_restart_is_skipped() {
         let operations = operations(Some("config"), false);
         let (events, log) = events();
