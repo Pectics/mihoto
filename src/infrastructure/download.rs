@@ -119,8 +119,6 @@ pub async fn download_file(
 /// * https://github.com/mihaigalos/tutorials/blob/800d5acbc333fd4068622e9b3d870cb5b7d34e12/rust/download_with_progressbar/src/main.rs
 /// * https://github.com/console-rs/indicatif/blob/2954b1a24ac5f1900a7861992e4825bff643c9e2/examples/yarnish.rs
 ///
-/// Note: Allow `clippy::unused_io_amount` because we are writing downloaded chunks on the fly.
-#[allow(clippy::unused_io_amount)]
 async fn download_file_once(
     client: &Client,
     url: &str,
@@ -180,7 +178,7 @@ async fn download_file_once(
         while let Some(item) = stream.next().await {
             let chunk = item.with_context(|| "error while downloading file")?;
 
-            file.write(&chunk)
+            file.write_all(&chunk)
                 .with_context(|| "error while writing to file")?;
             if total_size != 0 {
                 let new = min(downloaded + (chunk.len() as u64), total_size);
