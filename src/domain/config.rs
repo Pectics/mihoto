@@ -29,6 +29,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_mihomo_binary_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_mihomo_binary_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mihomo_arch: Option<String>,
     pub mihoto_binary_path: String,
     pub mihomo_binary_path: String,
@@ -46,6 +48,7 @@ impl Default for Config {
         Config {
             ui: default_ui(),
             remote_mihomo_binary_url: None,
+            remote_mihomo_binary_sha256: None,
             mihomo_channel: MihomoChannel::default(),
             mihomo_arch: None,
             config_url: String::from(""),

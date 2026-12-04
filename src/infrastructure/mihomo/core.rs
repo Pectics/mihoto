@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 use reqwest::Client;
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
@@ -48,17 +49,13 @@ impl Mihoto {
                 self.mihomo_target_binary_path
             )));
         }
-        let binary_url = resolve_mihomo_bin::resolve_binary_url(
-            client,
-            &self.config,
-            arch_override,
-            DETAIL_PREFIX,
-        )
-        .await?;
+        let release =
+            resolve_mihomo_bin::resolve_binary(client, &self.config, arch_override, DETAIL_PREFIX)
+                .await?;
 
-        let temp_file = NamedTempFile::new()?;
-        download_file(client, &binary_url, temp_file.path(), None).await?;
-        Ok(BinaryPlan::Install(self.stage_binary(&temp_file)?))
+        Ok(BinaryPlan::Install(
+            self.download_core(client, &release).await?,
+        ))
     }
 
     /// Validate and replace the binary, recovering the old core and service on failure.
@@ -71,6 +68,22 @@ impl Mihoto {
             false,
         )
         .await
+    }
+
+    async fn download_core(
+        &self,
+        client: &Client,
+        release: &resolve_mihomo_bin::ResolvedBinary,
+    ) -> Result<StagedBinary> {
+        let archive = NamedTempFile::new()?;
+        download_file(client, &release.url, archive.path(), None).await?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut fs::File::open(archive.path())?, &mut hasher)?;
+        anyhow::ensure!(
+            format!("{:x}", hasher.finalize()) == release.sha256,
+            "Mihomo core SHA-256 verification failed"
+        );
+        self.stage_binary(&archive)
     }
 
     fn stage_binary(&self, archive: &NamedTempFile) -> Result<StagedBinary> {
@@ -262,15 +275,8 @@ impl Mihoto {
             }
         }
 
-        // Create a temporary file for downloading
-        let temp_file = NamedTempFile::new()?;
-        let temp_path = temp_file.path();
-
-        // Download mihomo binary first (before stopping service)
-        download_file(client, &resolved_binary.url, temp_path, None).await?;
-
         self.install_binary_with_program(
-            self.stage_binary(&temp_file)?,
+            self.download_core(client, &resolved_binary).await?,
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
             true,
@@ -419,12 +425,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mismatched_core_digest_is_rejected_before_extraction() {
+        let server = MockServer::start().await;
+        let archive = archive(&candidate(0));
+        Mock::given(path("/mihomo.gz"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_bytes(fs::read(archive.path()).unwrap()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("bin/mihomo");
+        let mihoto = Mihoto::from_config(Config {
+            mihomo_binary_path: target.display().to_string(),
+            remote_mihomo_binary_url: Some(format!("{}/mihomo.gz", server.uri())),
+            remote_mihomo_binary_sha256: Some("00".repeat(32)),
+            ..Config::default()
+        });
+
+        let error = mihoto
+            .prepare_binary(&Client::new(), false, None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("SHA-256 verification failed"));
+        assert!(!target.parent().unwrap().exists());
+    }
+
+    #[tokio::test]
     async fn fresh_init_sends_staged_core_version_before_installing_binary() {
         let server = MockServer::start().await;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         let binary = b"#!/bin/sh\nprintf 'Mihomo Meta v2.0.0\\n'\n";
         encoder.write_all(binary).unwrap();
         let body = encoder.finish().unwrap();
+        let sha256 = format!("{:x}", Sha256::digest(&body));
         Mock::given(method("GET"))
             .and(path("/mihomo.gz"))
             .and(header("user-agent", "mihomo/unknown"))
@@ -445,6 +481,7 @@ mod tests {
         let config = Config {
             mihomo_binary_path: target.to_string_lossy().into_owned(),
             remote_mihomo_binary_url: Some(format!("{}/mihomo.gz", server.uri())),
+            remote_mihomo_binary_sha256: Some(sha256),
             mihomo_config_root: dir.path().join("config").display().to_string(),
             config_url: format!("{}/config.yaml", server.uri()),
             ..Config::default()

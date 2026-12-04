@@ -18,7 +18,8 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `config_url` | `string` | `""` | **Required.** Subscription source: an `http(s)://` URL (plain YAML or Base64-encoded YAML) or a local `file:///absolute/path` URL (host empty or `localhost`, regular file, no `?query` or `#fragment`). |
 | `ui` | `string` | `"metacubexd"` | Dashboard bundle downloaded when `[mihomo_config].external_ui` is set. Accepted values: `"metacubexd"`, `"zashboard"`, `"yacd-meta"`, or `"custom:<tar.gz-url>"`. Custom archives must unpack to a single root directory. |
 | `mihomo_channel` | `string` | `"stable"` | Mihomo GitHub release channel: `"stable"` or `"alpha"`. |
-| `remote_mihomo_binary_url` | `string` | *unset* | Explicit `.gz` URL for the Mihomo core binary. When set to a non-empty string, bypasses GitHub version lookup and architecture detection. |
+| `remote_mihomo_binary_url` | `string` | *unset* | Explicit `.gz` URL for the Mihomo core binary. A non-empty URL bypasses GitHub release lookup and architecture detection and requires `remote_mihomo_binary_sha256`. |
+| `remote_mihomo_binary_sha256` | `string` | *unset* | Trusted SHA-256 digest of the custom compressed archive, as 64 hexadecimal digits. Obtain it independently of the custom download URL and update it when changing archives. |
 | `mihomo_arch` | `string` | *unset* | Overrides automatic Mihomo architecture detection unless `--arch` is passed on the command line. |
 | `mihoto_binary_path` | `string` | `"/usr/local/bin/mihoto"` | **Required, absolute path.** Executable invoked by `mihoto-update.service` and removed by `mihoto uninstall --purge`. |
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
@@ -124,6 +125,8 @@ Mihomo core support starts at v1.19.31 for `stack = "mips"`, v1.19.32 for `conge
 - **`[[mihomo_config.listeners]]`**: Array of tables with `name`, `type`, `listen`, `rule`, `proxy` (`string`); `port` (`u16` or range `string`); `routing_mark` (`i32`); `udp` (`bool`).
 
 ## Mihomo Architecture Resolution
+
+For stable and alpha releases, Mihoto verifies the compressed core against the SHA-256 digest from the GitHub release API before extracting or running it. Mirrors can serve the archive while the metadata request goes directly to GitHub.
 
 Unless `remote_mihomo_binary_url` is set, `mihoto` selects the Mihomo release asset (`mihomo-linux-<arch>-<version>.gz`) in the following order:
 
