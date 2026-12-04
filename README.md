@@ -209,6 +209,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 - **Preflight validation and health-checked rollback**: Staged cores must pass `-v` version checks, and merged configurations must pass `mihomo -t -d /etc/mihomo -f <staged-config>` before cutover. After restarting `mihomo.service`, `mihoto` waits through a 5-second health window and verifies both `systemctl is-active` and an unchanged `NRestarts` counter; on failure or crash-loop, `mihoto` restores the backed-up configuration or binary and recovers the prior service state.
 - **Strict permissions and read-only isolation**: Secret-bearing files (`/etc/mihoto.toml` and `/etc/mihomo/config.yaml`) are persisted atomically with `0600` permissions inside `0750` `/etc/mihomo`. Unprivileged inspection commands never create or rewrite configuration files.
 - **Serialized changes**: Commands that change system state wait for the same lock at `/run/mihoto.lock`, including updates launched by the timer.
+- **Core and configuration cutover**: When `init` or `update --all` installs a new core, that core validates the staged YAML before either file is replaced. A failed service start restores the previous core and configuration. `update --all` refreshes optional assets before applying the pair.
 
 <p align="center">
   <picture>

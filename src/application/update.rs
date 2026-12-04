@@ -21,11 +21,6 @@ where
 
     if options.all {
         report
-            .run("config", Some("refreshing subscription config"), || {
-                operations.update_config()
-            })
-            .await;
-        report
             .run("geodata", Some("refreshing geodata"), || {
                 operations.update_geodata()
             })
@@ -37,31 +32,16 @@ where
             .await;
         if report.has_failures() {
             report.record(
-                "core",
+                "core and config",
                 StageStatus::Skipped("skipped due to earlier failures".to_string()),
             );
         } else {
             report
-                .run("core", Some("refreshing mihomo core"), || {
-                    operations.update_core(options.arch)
-                })
-                .await;
-        }
-        if report.has_failures() {
-            report.record(
-                "service restart",
-                StageStatus::Skipped("skipped due to earlier failures".to_string()),
-            );
-        } else if report.has_installed("core") {
-            report.record(
-                "service restart",
-                StageStatus::Skipped("completed transactionally with core update".to_string()),
-            );
-        } else {
-            report
-                .run("service restart", Some("restarting mihomo.service"), || {
-                    operations.restart_service()
-                })
+                .run(
+                    "core and config",
+                    Some("updating the core and subscription together"),
+                    || operations.update_core_and_config(options.arch),
+                )
                 .await;
         }
     } else if options.core {
@@ -166,8 +146,12 @@ mod tests {
             ready(self.call("core"))
         }
 
-        fn restart_service(&self) -> impl Future<Output = Result<StageStatus>> {
-            ready(self.call("restart"))
+        fn update_core_and_config(
+            &self,
+            arch: Option<&str>,
+        ) -> impl Future<Output = Result<StageStatus>> {
+            self.calls.borrow_mut().push(format!("arch:{arch:?}"));
+            ready(self.call("core and config"))
         }
     }
 
@@ -220,7 +204,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_preserves_stage_and_restart_order() {
+    async fn all_updates_resources_before_one_combined_core_and_config_operation() {
         let operations = operations(None, false);
         let (events, log) = events();
         run(
@@ -235,9 +219,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             *operations.calls.borrow(),
-            ["config", "geodata", "ui", "arch:None", "core"]
+            ["geodata", "ui", "arch:None", "core and config"]
         );
-        assert_eq!(log.borrow().begins, ["config", "geodata", "ui", "core"]);
+        assert_eq!(log.borrow().begins, ["geodata", "ui", "core and config"]);
     }
 
     #[tokio::test]
@@ -256,7 +240,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_continues_resource_downloads_but_skips_core_and_restart_after_failure() {
+    async fn all_skips_core_and_config_after_a_resource_failure() {
         let operations = operations(Some("geodata"), false);
         let (events, log) = events();
         let result = run(
@@ -272,10 +256,10 @@ mod tests {
             result.unwrap_err().to_string(),
             "one or more update stages failed - see summary above"
         );
-        assert_eq!(*operations.calls.borrow(), ["config", "geodata", "ui"]);
+        assert_eq!(*operations.calls.borrow(), ["geodata", "ui"]);
         assert_eq!(
             log.borrow().summaries[0].1.last().unwrap(),
-            "service restart:Skipped(\"skipped due to earlier failures\")"
+            "core and config:Skipped(\"skipped due to earlier failures\")"
         );
     }
 
@@ -334,27 +318,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_restarts_for_resources_when_core_is_current_and_propagates_restart_failure() {
-        for fail_on in [None, Some("restart")] {
-            let operations = operations(fail_on, true);
-            let (events, log) = events();
-            let result = run(
-                &operations,
-                UpdateOptions {
-                    all: true,
-                    ..options()
-                },
-                events,
-            )
-            .await;
-            assert_eq!(result.is_err(), fail_on.is_some());
-            assert_eq!(operations.calls.borrow().last().unwrap(), "restart");
-            if fail_on.is_some() {
-                assert_eq!(
-                    log.borrow().summaries[0].1.last().unwrap(),
-                    "service restart:Failed(restart failed)"
-                );
-            }
-        }
+    async fn all_reports_combined_update_failure() {
+        let operations = operations(Some("core and config"), false);
+        let (events, log) = events();
+        let result = run(
+            &operations,
+            UpdateOptions {
+                all: true,
+                arch: Some("arm64"),
+                ..options()
+            },
+            events,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            *operations.calls.borrow(),
+            ["geodata", "ui", "arch:Some(\"arm64\")", "core and config"]
+        );
+        assert_eq!(
+            log.borrow().summaries[0].1.last().unwrap(),
+            "core and config:Failed(core and config failed)"
+        );
     }
 }
