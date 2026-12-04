@@ -59,11 +59,11 @@ Install the latest stable release to `/usr/local/bin/mihoto`:
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh
 ```
 
-Pin a specific stable or release-candidate version with `--version <semver>`, or route both GitHub API metadata and release archive requests through a reverse proxy with `--mirror <url>`:
+Pin a specific stable or release-candidate version with `--version <semver>`, or route release archive downloads through a reverse proxy with `--mirror <url>`. The installer obtains the SHA-256 digest directly from the GitHub API:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --version <semver>
-curl -fsSL https://mirror.example.com/https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --mirror https://mirror.example.com
+curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --mirror https://mirror.example.com
 ```
 
 ### Release Verification
