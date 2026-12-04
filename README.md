@@ -208,6 +208,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 - **Proxy-preserving download phase**: During `mihoto init` and `mihoto update --core`, all network artifacts are downloaded to temporary files *before* `mihomo.service` is stopped, so hosts routing outbound traffic through an already-running Mihomo instance do not lose connectivity mid-update.
 - **Preflight validation and health-checked rollback**: Staged cores must pass `-v` version checks, and merged configurations must pass `mihomo -t -d /etc/mihomo -f <staged-config>` before cutover. After restarting `mihomo.service`, `mihoto` waits through a 5-second health window and verifies both `systemctl is-active` and an unchanged `NRestarts` counter; on failure or crash-loop, `mihoto` restores the backed-up configuration or binary and recovers the prior service state.
 - **Strict permissions and read-only isolation**: Secret-bearing files (`/etc/mihoto.toml` and `/etc/mihomo/config.yaml`) are persisted atomically with `0600` permissions inside `0750` `/etc/mihomo`. Unprivileged inspection commands never create or rewrite configuration files.
+- **Serialized changes**: Commands that change system state wait for the same lock at `/run/mihoto.lock`, including updates launched by the timer.
 
 <p align="center">
   <picture>

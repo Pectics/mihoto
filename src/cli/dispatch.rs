@@ -9,6 +9,7 @@ use crate::domain::config;
 use crate::infrastructure::command_adapters::{MihotoCommands, SystemService, SystemTimer};
 use crate::infrastructure::config_store;
 use crate::infrastructure::mihomo::Mihoto;
+use crate::infrastructure::operation_lock;
 #[cfg(feature = "self_update")]
 use crate::infrastructure::upgrade_adapter::SelfUpgrade;
 
@@ -83,9 +84,14 @@ pub(crate) async fn run() -> Result<()> {
         _ => {}
     }
 
-    if args.command.as_ref().is_some_and(command_requires_root) && !running_as_root() {
-        anyhow::bail!("this command requires root; run it with sudo");
-    }
+    let _operation_lock = if args.command.as_ref().is_some_and(command_requires_root) {
+        if !running_as_root() {
+            anyhow::bail!("this command requires root; run it with sudo");
+        }
+        Some(operation_lock::acquire()?)
+    } else {
+        None
+    };
 
     // Handle Init and Setup before constructing Mihoto, which requires a valid config.
     if let Some(Commands::Init { force, arch, yes }) = &args.command {
