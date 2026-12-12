@@ -140,7 +140,7 @@ impl Mihoto {
             .as_ref()
             .map(|config| config.path())
             .unwrap_or_else(|| Path::new(&self.mihomo_target_config_path));
-        if config_path.exists() || activate {
+        if config.is_some() || activate || config_path.try_exists()? {
             self.validate_config_with_binary(&staged, config_path)?;
         }
 
@@ -351,7 +351,10 @@ impl Mihoto {
                     .await
             }
             BinaryPlan::Install(mut binary) => {
-                binary.config = Some(self.stage_downloaded_config(client, Some(&binary)).await?);
+                let config = self
+                    .stage_downloaded_config(client, Some(&binary.version))
+                    .await?;
+                binary.config = Some(config);
                 self.install_binary_with_program(binary, systemctl_program, health_delay, true)
                     .await?;
                 Ok(StageStatus::Installed)

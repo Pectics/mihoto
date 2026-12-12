@@ -313,8 +313,8 @@ impl Mihoto {
     }
 
     pub(super) fn apply_existing_config_atomically(&self) -> Result<bool> {
-        let (staged, changed) =
-            self.stage_existing_config(Path::new(&self.mihomo_target_binary_path))?;
+        let (staged, changed) = self.stage_existing_config()?;
+        self.validate_mihomo_config(staged.path())?;
         let target = Path::new(&self.mihomo_target_config_path);
         if changed {
             self.install_staged_config(staged)?;
@@ -324,7 +324,7 @@ impl Mihoto {
         Ok(changed)
     }
 
-    fn stage_existing_config(&self, binary: &Path) -> Result<(NamedTempFile, bool)> {
+    fn stage_existing_config(&self) -> Result<(NamedTempFile, bool)> {
         self.ensure_config_root_secure()?;
         let target = Path::new(&self.mihomo_target_config_path);
         let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
@@ -334,20 +334,19 @@ impl Mihoto {
             staged.path().to_string_lossy().as_ref(),
             &self.config.mihomo_config,
         )?;
-        self.validate_config_with_binary(binary, staged.path())?;
         Ok((staged, changed))
     }
 
     pub(super) async fn stage_downloaded_config(
         &self,
         client: &Client,
-        staged_binary: Option<&StagedBinary>,
+        candidate_version: Option<&str>,
     ) -> Result<NamedTempFile> {
         self.ensure_config_root_secure()?;
         let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
         fetch_config(client, &self.config.config_url, staged.path(), || {
-            let version = match staged_binary {
-                Some(binary) => binary.version.clone(),
+            let version = match candidate_version {
+                Some(version) => version.to_owned(),
                 None => installed_mihomo_version(&self.mihomo_target_binary_path)?
                     .context("installed Mihomo core did not report a version")?,
             };
@@ -358,11 +357,13 @@ impl Mihoto {
         try_decode_base64_file_inplace(staged_path.as_ref())?;
         apply_mihomo_override(staged_path.as_ref(), &self.config.mihomo_config)?;
         fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o600))?;
-        let binary = staged_binary
-            .map(|binary| binary.path.as_ref())
-            .unwrap_or_else(|| Path::new(&self.mihomo_target_binary_path));
-        self.validate_config_with_binary(binary, staged.path())?;
         Ok(staged)
+    }
+
+    async fn download_and_install_config(&self, client: &Client) -> Result<()> {
+        let staged = self.stage_downloaded_config(client, None).await?;
+        self.validate_mihomo_config(staged.path())?;
+        self.install_staged_config(staged)
     }
 
     pub(super) fn install_staged_config(&self, staged: NamedTempFile) -> Result<()> {
@@ -383,10 +384,12 @@ impl Mihoto {
     ) -> Result<StageStatus> {
         let config_path = Path::new(&self.mihomo_target_config_path);
         if let Some(binary) = staged_binary {
+            // The candidate validates this YAML at install time, after the GeoData step.
             let staged = if !force && config_path.exists() {
-                self.stage_existing_config(&binary.path)?.0
+                self.stage_existing_config()?.0
             } else {
-                self.stage_downloaded_config(client, Some(binary)).await?
+                self.stage_downloaded_config(client, Some(&binary.version))
+                    .await?
             };
             binary.config = Some(staged);
             return Ok(StageStatus::Installed);
@@ -401,14 +404,12 @@ impl Mihoto {
             };
         }
 
-        let staged = self.stage_downloaded_config(client, None).await?;
-        self.install_staged_config(staged)?;
+        self.download_and_install_config(client).await?;
         Ok(StageStatus::Installed)
     }
 
     pub async fn update_config(&self, client: &Client) -> Result<StageStatus> {
-        let staged = self.stage_downloaded_config(client, None).await?;
-        self.install_staged_config(staged)?;
+        self.download_and_install_config(client).await?;
         println!(
             "{} Updated and applied config overrides",
             DETAIL_PREFIX.cyan()
