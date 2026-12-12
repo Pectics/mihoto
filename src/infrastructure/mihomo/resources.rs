@@ -14,6 +14,18 @@ use super::{Mihoto, StageStatus};
 impl Mihoto {
     /// Download geodata.  Skips files that already exist (unless `force`).
     pub async fn ensure_geodata(&self, client: &Client, force: bool) -> Result<StageStatus> {
+        self.ensure_geodata_with(client, force, |file, path| {
+            file.persist(path).map(|_| ()).map_err(|e| e.error)
+        })
+        .await
+    }
+
+    async fn ensure_geodata_with(
+        &self,
+        client: &Client,
+        force: bool,
+        mut replace: impl FnMut(NamedTempFile, &Path) -> std::io::Result<()>,
+    ) -> Result<StageStatus> {
         let Some(ref geox_url) = self.config.mihomo_config.geox_url else {
             return Ok(StageStatus::Skipped("geox_url not configured".to_string()));
         };
@@ -60,11 +72,10 @@ impl Mihoto {
             backups.push((target.clone(), backup));
         }
         for (installed, (staged, target)) in staged_assets.into_iter().enumerate() {
-            if let Err(error) = staged.persist(&target) {
+            if let Err(error) = replace(staged, &target) {
                 let mut errors = vec![format!(
-                    "failed to install GeoData at {}: {}",
-                    target.display(),
-                    error.error
+                    "failed to install GeoData at {}: {error}",
+                    target.display()
                 )];
                 for (path, backup) in backups.into_iter().take(installed).rev() {
                     if let Err(error) = restore_file(backup, &path, "old GeoData") {
@@ -275,6 +286,58 @@ mod tests {
             "old geosite"
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn second_dat_replace_failure_restores_the_previous_pair() {
+        let server = MockServer::start().await;
+        for (name, contents) in [("/ip", "new ip"), ("/site", "new site")] {
+            Mock::given(path(name))
+                .respond_with(ResponseTemplate::new(200).set_body_string(contents))
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        for existing_ip in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let ip = dir.path().join("geoip.dat");
+            let site = dir.path().join("geosite.dat");
+            if existing_ip {
+                fs::write(&ip, "old ip").unwrap();
+            }
+            fs::write(&site, "old site").unwrap();
+            let mut app = mihoto_with_root(dir.path());
+            app.config.mihomo_config.geodata_mode = Some(true);
+            app.config.mihomo_config.geox_url = Some(GeoxUrl {
+                geoip: Some(format!("{}/ip", server.uri())),
+                geosite: Some(format!("{}/site", server.uri())),
+                ..GeoxUrl::default()
+            });
+            let error = app
+                .ensure_geodata_with(&Client::new(), true, |file, target| {
+                    if target == ip {
+                        file.persist(target)?;
+                        return Ok(());
+                    }
+                    assert_eq!(target, site);
+                    assert_eq!(fs::read_to_string(file.path())?, "new site");
+                    assert_eq!(fs::read_to_string(&ip)?, "new ip");
+                    Err(std::io::Error::from_raw_os_error(libc::EBUSY))
+                })
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("geosite.dat"), "{error}");
+            assert_eq!(fs::read_to_string(&site).unwrap(), "old site");
+            if existing_ip {
+                assert_eq!(fs::read_to_string(&ip).unwrap(), "old ip");
+            } else {
+                assert!(!ip.exists());
+            }
+            assert_eq!(
+                fs::read_dir(dir.path()).unwrap().count(),
+                1 + usize::from(existing_ip)
+            );
+        }
     }
 
     #[tokio::test]

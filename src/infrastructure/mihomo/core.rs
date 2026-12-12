@@ -467,6 +467,9 @@ fn normalize_mihomo_version_token(token: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod init_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::config::Config;
