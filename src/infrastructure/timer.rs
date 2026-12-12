@@ -133,22 +133,20 @@ pub fn status_with_program(systemctl_program: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::{symlink, PermissionsExt},
         path::{Path, PathBuf},
     };
 
     fn fake_systemctl(dir: &Path, query_exit: i32) -> PathBuf {
         let program = dir.join("systemctl");
-        let log = dir.join("systemctl.log");
-        fs::write(
-			&program,
-			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  is-active|is-enabled) exit {query_exit} ;;\n  *) exit 0 ;;\nesac\n",
-				log.display()
-			),
-		)
-		.unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // A parallel fork can inherit a freshly written script's writable
+        // descriptor and make exec fail with ETXTBSY. Only write the test data.
+        fs::write(dir.join("query-exit"), format!("{query_exit}\n")).unwrap();
+        symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/timer-systemctl.sh"),
+            &program,
+        )
+        .unwrap();
         program
     }
 
@@ -259,9 +257,12 @@ mod tests {
         disable_with_paths(&service_path, &timer_path, &systemctl).unwrap();
 
         let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
-        let disable = calls.find("disable --now mihoto-update.timer").unwrap();
-        let reload = calls.rfind("daemon-reload").unwrap();
-        assert!(disable < reload);
+        let disable = calls.find("disable --now mihoto-update.timer");
+        let reload = calls.rfind("daemon-reload");
+        assert!(
+            matches!((disable, reload), (Some(d), Some(r)) if d < r),
+            "expected disable before daemon-reload, got:\n{calls}"
+        );
     }
 
     #[test]
