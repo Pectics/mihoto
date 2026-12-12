@@ -222,23 +222,28 @@ impl Mihoto {
                 errors.push(format!("{error:#}"));
             }
         }
-        if let Some(service) = backup.service {
-            if let Err(error) = self.restore_service_backup(service, systemctl_program) {
-                errors.push(format!("{error:#}"));
+        let files_restored = errors.is_empty();
+        let unit_ready = backup.service.is_none_or(|service| {
+            self.restore_service_backup(service, systemctl_program, &mut errors)
+        });
+        if backup.was_active && files_restored && unit_ready {
+            if let Err(error) = Systemctl::with_program(systemctl_program)
+                .reset_failed("mihomo.service")
+                .execute()
+            {
+                errors.push(format!("failed to reset mihomo.service: {error:#}"));
             }
+            if let Err(error) = self
+                .restart_and_verify_with_program(systemctl_program, health_delay)
+                .await
+            {
+                errors.push(format!("failed to restart mihomo.service: {error:#}"));
+            }
+        } else if let Err(error) = stopped {
+            errors.push(format!("failed to stop mihomo.service: {error:#}"));
         }
         anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
-
-        if backup.was_active {
-            Systemctl::with_program(systemctl_program)
-                .reset_failed("mihomo.service")
-                .execute()?;
-            self.restart_and_verify_with_program(systemctl_program, health_delay)
-                .await
-        } else {
-            stopped?;
-            Ok(())
-        }
+        Ok(())
     }
 
     async fn prepare_core_update(
