@@ -10,11 +10,17 @@ blocked() {
 [ "${MIHOTO_ALLOW_SYSTEMD_MUTATION:-}" = 1 ] || blocked "MIHOTO_ALLOW_SYSTEMD_MUTATION=1 is required"
 [ "$(id -u)" = 0 ] || blocked "root is required"
 [ "$(ps -p 1 -o comm= | tr -d ' ')" = systemd ] || blocked "systemd must be PID 1"
-systemctl is-system-running >/dev/null 2>&1 ||
-	[ "$(systemctl is-system-running 2>/dev/null || true)" = degraded ] ||
-	blocked "systemd is not running"
+# Fresh hosted VMs can accept jobs while boot units are still starting.
+state=$(timeout 90 systemctl is-system-running --wait || true)
+case "$state" in
+	running|degraded) ;;
+	*)
+		systemctl list-jobs --no-pager >&2 || true
+		blocked "systemd did not finish booting (state: ${state:-unknown})"
+		;;
+esac
 
-repo_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 mihoto_source=${MIHOTO_BIN:-"$repo_root/target/release/mihoto"}
 [ -x "$mihoto_source" ] || blocked "built mihoto binary not found at $mihoto_source"
 
@@ -40,6 +46,8 @@ trap cleanup EXIT INT TERM
 
 install -m 0755 "$mihoto_source" /usr/local/bin/mihoto
 install -d -m 0750 /etc/mihomo/ui
+# Expand the positional arguments when the fake core runs.
+# shellcheck disable=SC2016
 printf '%s\n' \
 	'#!/bin/sh' \
 	'if [ "${1:-}" = "-v" ]; then echo "Mihomo Meta test-v1"; exit 0; fi' \

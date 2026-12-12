@@ -1,74 +1,125 @@
 use crate::domain::config::{Config, MihomoChannel};
-use crate::infrastructure::download::{
-    resolve_download_url, retry_strategy, DETAIL_PREFIX, MAX_RETRIES,
-};
+use crate::infrastructure::download::{retry_strategy, DETAIL_PREFIX, MAX_RETRIES};
 
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
-use reqwest::Client;
+use reqwest::{Client, Url};
+use serde::Deserialize;
 use tokio_retry::Retry;
 
-const STABLE_VERSION_URL: &str =
-    "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt";
-const ALPHA_VERSION_URL: &str =
-    "https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha/version.txt";
+const RELEASE_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases";
+const RELEASE_DOWNLOAD: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
+const ALPHA_TAG: &str = "Prerelease-Alpha";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedBinary {
     pub url: String,
     pub version: Option<String>,
+    pub sha256: String,
 }
 
-/// Fetches the latest Mihomo version from GitHub based on the release channel.
-///
-/// Retries up to 3 attempts total with exponential backoff on any failure.
-async fn fetch_latest_version(client: &Client, channel: &MihomoChannel) -> Result<String> {
-    let url = match channel {
-        MihomoChannel::Stable => STABLE_VERSION_URL,
-        MihomoChannel::Alpha => ALPHA_VERSION_URL,
-    };
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<ReleaseAsset>,
+}
 
-    let mut attempt = 0usize;
+#[derive(Deserialize)]
+struct ReleaseAsset {
+    name: String,
+    digest: Option<String>,
+}
+
+async fn fetch_release(client: &Client, url: &Url) -> Result<Release> {
+    let mut attempt = 0;
     Retry::spawn(retry_strategy(), || {
-        let retry_no = attempt;
-        attempt += 1;
-        async move {
-            if retry_no > 0 {
-                println!(
-                    "{} Retrying version fetch (attempt {}/{})...",
-                    DETAIL_PREFIX.yellow(),
-                    retry_no,
-                    MAX_RETRIES
-                );
-            }
-            fetch_latest_version_once(client, url).await
+        if attempt > 0 {
+            println!(
+                "{} Retrying release lookup (attempt {}/{})...",
+                DETAIL_PREFIX.yellow(),
+                attempt,
+                MAX_RETRIES
+            );
         }
+        attempt += 1;
+        fetch_release_once(client, url)
     })
     .await
 }
 
-async fn fetch_latest_version_once(client: &Client, url: &str) -> Result<String> {
-    let resolved_url = resolve_download_url(url);
-    let response = client
-        .get(resolved_url.as_ref())
-        .send()
+async fn fetch_release_once(client: &Client, url: &Url) -> Result<Release> {
+    // Release metadata goes directly to GitHub even when downloads use a mirror.
+    let response = client.get(url.clone()).send().await?.error_for_status()?;
+    anyhow::ensure!(
+        response.url().origin() == url.origin(),
+        "Mihomo release metadata was redirected to another origin"
+    );
+    response
+        .json()
         .await
-        .with_context(|| format!("failed to fetch version from '{}'", resolved_url.as_ref()))?;
+        .context("invalid Mihomo release metadata")
+}
 
-    response.error_for_status_ref()?;
+fn validate_sha256(raw: &str) -> Result<String> {
+    anyhow::ensure!(
+        raw.len() == 64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "expected a 64-digit hexadecimal SHA-256 digest"
+    );
+    Ok(raw.to_ascii_lowercase())
+}
 
-    let version = response
-        .text()
-        .await
-        .with_context(|| "failed to read version response")?
-        .trim()
-        .to_string();
-
-    if version.is_empty() {
-        bail!("received empty version from GitHub");
+fn resolve_release_asset(
+    release: &Release,
+    arch: &str,
+    channel: &MihomoChannel,
+) -> Result<ResolvedBinary> {
+    let alpha = matches!(channel, MihomoChannel::Alpha);
+    let tag = release.tag_name.as_str();
+    if alpha {
+        anyhow::ensure!(tag == ALPHA_TAG, "unexpected Mihomo alpha release tag");
+    } else {
+        let version = tag
+            .strip_prefix('v')
+            .and_then(|value| semver::Version::parse(value).ok())
+            .context("invalid stable Mihomo release tag")?;
+        anyhow::ensure!(version.pre.is_empty(), "unexpected Mihomo prerelease");
     }
 
-    Ok(version)
+    let stable_name = format!("mihomo-linux-{arch}-{tag}.gz");
+    let alpha_prefix = format!("mihomo-linux-{arch}-alpha-");
+    let mut candidates = release.assets.iter().filter_map(|asset| {
+        if alpha {
+            let revision = asset
+                .name
+                .strip_prefix(&alpha_prefix)?
+                .strip_suffix(".gz")?;
+            if (7..=40).contains(&revision.len())
+                && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Some((asset, format!("alpha-{revision}")));
+            }
+            None
+        } else {
+            (asset.name == stable_name).then(|| (asset, tag.to_owned()))
+        }
+    });
+    let (asset, version) = candidates
+        .next()
+        .with_context(|| format!("Mihomo release {tag} has no gzip asset for {arch}"))?;
+    anyhow::ensure!(
+        candidates.next().is_none(),
+        "Mihomo release {tag} has multiple gzip assets for {arch}"
+    );
+    let sha256 = asset
+        .digest
+        .as_deref()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .with_context(|| format!("Mihomo release asset {} has no SHA-256 digest", asset.name))?;
+    Ok(ResolvedBinary {
+        url: format!("{RELEASE_DOWNLOAD}/{tag}/{}", asset.name),
+        version: Some(version),
+        sha256: validate_sha256(sha256).context("invalid Mihomo release asset digest")?,
+    })
 }
 
 /// Detects the current system architecture and maps it to Mihomo's asset naming convention.
@@ -177,88 +228,46 @@ pub fn validate_arch(arch: &str) -> Result<String> {
     }
 }
 
-/// Constructs the download URL for a specific Mihomo version and architecture.
-pub fn build_download_url(version: &str, arch: &str, channel: &MihomoChannel) -> String {
-    let base = match channel {
-        MihomoChannel::Stable => "https://github.com/MetaCubeX/mihomo/releases/latest/download",
-        MihomoChannel::Alpha => {
-            "https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha"
-        }
-    };
-    format!("{base}/mihomo-linux-{arch}-{version}.gz")
-}
-
-/// Resolves the Mihomo binary download URL.
-///
-/// If `remote_mihomo_binary_url` is set in the config, returns it directly.
-/// Otherwise, auto-detects the architecture and fetches the latest version from GitHub.
+/// Resolve an archive and the checksum that must be verified before using it.
 pub async fn resolve_binary(
     client: &Client,
     config: &Config,
     arch_override: Option<&str>,
     prefix: &str,
 ) -> Result<ResolvedBinary> {
-    // If a URL is explicitly configured, use it directly
-    if let Some(ref url) = config.remote_mihomo_binary_url {
-        if !url.is_empty() {
-            println!(
-                "{} Using configured binary URL: {}",
-                prefix.cyan(),
-                url.underline()
-            );
-            return Ok(ResolvedBinary {
-                url: url.clone(),
-                version: None,
-            });
-        }
+    if let Some(url) = config
+        .remote_mihomo_binary_url
+        .as_ref()
+        .filter(|url| !url.is_empty())
+    {
+        let sha256 = config
+            .remote_mihomo_binary_sha256
+            .as_deref()
+            .context("`remote_mihomo_binary_sha256` is required for a custom Mihomo core URL")?;
+        println!("{} Using configured Mihomo core URL", prefix.cyan());
+        return Ok(ResolvedBinary {
+            url: url.clone(),
+            version: None,
+            sha256: validate_sha256(sha256).context("invalid `remote_mihomo_binary_sha256`")?,
+        });
     }
 
-    // Determine architecture: CLI override > config override > auto-detect
-    let arch = if let Some(arch) = arch_override {
-        validate_arch(arch)?
-    } else if let Some(ref arch) = config.mihomo_arch {
-        validate_arch(arch)?
-    } else {
-        detect_arch()?
-    };
-
+    let arch = arch_override
+        .or(config.mihomo_arch.as_deref())
+        .map_or_else(detect_arch, validate_arch)?;
     let channel = &config.mihomo_channel;
-    let channel_name = match channel {
-        MihomoChannel::Stable => "stable",
-        MihomoChannel::Alpha => "alpha",
+    let endpoint = match channel {
+        MihomoChannel::Stable => "latest",
+        MihomoChannel::Alpha => "tags/Prerelease-Alpha",
     };
+    let url = Url::parse(&format!("{RELEASE_API}/{endpoint}"))?;
 
     println!(
-        "{} Fetching latest mihomo {} release for {}...",
-        prefix.cyan(),
-        channel_name.bold(),
-        format!("linux-{arch}").bold()
+        "{} Fetching Mihomo release metadata for linux-{arch}...",
+        prefix.cyan()
     );
-
-    let version = fetch_latest_version(client, channel).await?;
-
-    println!(
-        "{} Found mihomo version: {}",
-        prefix.green(),
-        version.bold()
-    );
-
-    let url = build_download_url(&version, &arch, channel);
-    Ok(ResolvedBinary {
-        url,
-        version: Some(version),
-    })
-}
-
-pub async fn resolve_binary_url(
-    client: &Client,
-    config: &Config,
-    arch_override: Option<&str>,
-    prefix: &str,
-) -> Result<String> {
-    Ok(resolve_binary(client, config, arch_override, prefix)
-        .await?
-        .url)
+    let release = fetch_release(client, &url).await?;
+    resolve_release_asset(&release, &arch, channel)
 }
 
 #[cfg(test)]
@@ -277,33 +286,6 @@ mod tests {
         let arch = result.unwrap();
         // Updated to include amd64-compatible as the new default for x86_64
         assert!(SUPPORTED_ARCHS.contains(&arch.as_str()));
-    }
-
-    #[test]
-    fn test_build_download_url_stable() {
-        let url = build_download_url("v1.19.0", "amd64", &MihomoChannel::Stable);
-        assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-v1.19.0.gz"
-		);
-    }
-
-    #[test]
-    fn test_build_download_url_alpha() {
-        let url = build_download_url("alpha-abc123", "arm64", &MihomoChannel::Alpha);
-        assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/download/Prerelease-Alpha/mihomo-linux-arm64-alpha-abc123.gz"
-		);
-    }
-
-    #[test]
-    fn test_build_download_url_compatible_arch() {
-        let url = build_download_url("v1.19.0", "amd64-compatible", &MihomoChannel::Stable);
-        assert_eq!(
-			url,
-			"https://github.com/MetaCubeX/mihomo/releases/latest/download/mihomo-linux-amd64-compatible-v1.19.0.gz"
-		);
     }
 
     #[test]
@@ -334,79 +316,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_response_is_trimmed_and_validated() {
+    async fn release_metadata_selects_the_matching_asset_and_digest() {
         let server = MockServer::start().await;
+        let digest = "ab".repeat(32);
+        Mock::given(method("GET"))
+            .and(path("/release"))
+            .and(header("user-agent", "mihomo/v1.2.3"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!(
+                    r#"{{
+                "tag_name": "Prerelease-Alpha",
+                "assets": [
+                    {{"name": "mihomo-linux-amd64-v2-alpha-abcdef0.gz", "digest": null}},
+                    {{"name": "mihomo-linux-amd64-alpha-abcdef0.gz", "digest": "sha256:{digest}"}}
+                ]
+            }}"#
+                ),
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
         let client = Client::builder()
             .user_agent("mihomo/v1.2.3")
             .build()
             .unwrap();
-        Mock::given(method("GET"))
-            .and(path("/version.txt"))
-            .and(header("user-agent", "mihomo/v1.2.3"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("  v1.2.3\n"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        assert_eq!(
-            fetch_latest_version_once(&client, &format!("{}/version.txt", server.uri()))
-                .await
-                .unwrap(),
-            "v1.2.3"
-        );
+        let release = fetch_release_once(
+            &client,
+            &Url::parse(&format!("{}/release", server.uri())).unwrap(),
+        )
+        .await
+        .unwrap();
+        let resolved = resolve_release_asset(&release, "amd64", &MihomoChannel::Alpha).unwrap();
+        assert_eq!(resolved.version.as_deref(), Some("alpha-abcdef0"));
+        assert!(resolved
+            .url
+            .ends_with("/Prerelease-Alpha/mihomo-linux-amd64-alpha-abcdef0.gz"));
+        assert_eq!(resolved.sha256, digest);
+        assert!(resolve_release_asset(&release, "amd64-v2", &MihomoChannel::Alpha).is_err());
+    }
 
-        Mock::given(method("GET"))
-            .and(path("/empty"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(" \n"))
-            .mount(&server)
-            .await;
+    #[test]
+    fn stable_release_asset_requires_one_valid_digest() {
+        let mut release = Release {
+            tag_name: "v1.19.34".into(),
+            assets: vec![ReleaseAsset {
+                name: "mihomo-linux-arm64-v1.19.34.gz".into(),
+                digest: None,
+            }],
+        };
+        assert!(resolve_release_asset(&release, "arm64", &MihomoChannel::Stable).is_err());
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        release.assets[0].digest = Some(digest.clone());
         assert!(
-            fetch_latest_version_once(&client, &format!("{}/empty", server.uri()))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("empty version")
+            resolve_release_asset(&release, "arm64", &MihomoChannel::Stable)
+                .unwrap()
+                .url
+                .ends_with("/v1.19.34/mihomo-linux-arm64-v1.19.34.gz")
         );
-
-        Mock::given(method("GET"))
-            .and(path("/failure"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
-        assert!(
-            fetch_latest_version_once(&client, &format!("{}/failure", server.uri()))
-                .await
-                .is_err()
-        );
+        release.assets.push(ReleaseAsset {
+            name: release.assets[0].name.clone(),
+            digest: Some(digest),
+        });
+        assert!(resolve_release_asset(&release, "arm64", &MihomoChannel::Stable).is_err());
     }
 
     #[tokio::test]
-    async fn configured_binary_url_bypasses_architecture_and_version_lookup() {
+    async fn custom_binary_requires_a_pinned_digest() {
         let mut config = Config {
             remote_mihomo_binary_url: Some("https://example.com/mihomo.gz".to_string()),
             ..Config::default()
         };
-        let resolved = resolve_binary(&Client::new(), &config, Some("invalid"), "test")
+        let client = Client::new();
+        for digest in [None, Some("invalid".into())] {
+            config.remote_mihomo_binary_sha256 = digest;
+            assert!(resolve_binary(&client, &config, Some("invalid"), "test")
+                .await
+                .is_err());
+        }
+        config.remote_mihomo_binary_sha256 = Some("AB".repeat(32));
+        let resolved = resolve_binary(&client, &config, Some("invalid"), "test")
             .await
             .unwrap();
-        assert_eq!(
-            resolved,
-            ResolvedBinary {
-                url: "https://example.com/mihomo.gz".to_string(),
-                version: None,
-            }
-        );
-        assert_eq!(
-            resolve_binary_url(&Client::new(), &config, None, "test")
-                .await
-                .unwrap(),
-            "https://example.com/mihomo.gz"
-        );
-
-        config.remote_mihomo_binary_url = Some(String::new());
-        assert!(
-            resolve_binary(&Client::new(), &config, Some("invalid"), "test")
-                .await
-                .is_err()
-        );
+        assert_eq!(resolved.url, "https://example.com/mihomo.gz");
+        assert_eq!(resolved.version, None);
+        assert_eq!(resolved.sha256, "ab".repeat(32));
     }
 }

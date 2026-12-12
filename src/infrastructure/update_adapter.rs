@@ -24,7 +24,10 @@ impl UpdateOperations for (&Mihoto, &Client) {
         self.0.update_core(self.1, arch)
     }
 
-    fn restart_service(&self) -> impl Future<Output = Result<StageStatus>> {
-        self.0.restart_service()
+    fn update_core_and_config(
+        &self,
+        arch: Option<&str>,
+    ) -> impl Future<Output = Result<StageStatus>> {
+        self.0.update_core_and_config(self.1, arch)
     }
 }

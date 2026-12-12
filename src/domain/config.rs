@@ -29,6 +29,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_mihomo_binary_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_mihomo_binary_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mihomo_arch: Option<String>,
     pub mihoto_binary_path: String,
     pub mihomo_binary_path: String,
@@ -46,6 +48,7 @@ impl Default for Config {
         Config {
             ui: default_ui(),
             remote_mihomo_binary_url: None,
+            remote_mihomo_binary_sha256: None,
             mihomo_channel: MihomoChannel::default(),
             mihomo_arch: None,
             config_url: String::from(""),
@@ -175,6 +178,32 @@ mod tests {
     #[test]
     fn old_fields_are_rejected() {
         assert!(Config::from_toml(&format!("{}{} = '/tmp'", "user_", "systemd_root")).is_err());
+    }
+
+    #[test]
+    fn strict_config_accepts_and_merges_mips_tun_settings() {
+        let config = Config::from_toml(
+            r#"
+            [mihomo_config.tun]
+            stack = "mips"
+            dns_mode = "hijack"
+            congestion_controller = "bbr"
+            "#,
+        )
+        .unwrap();
+        assert!(config.strict_config_keys);
+
+        let rendered = merge_mihomo_override(
+            "tun:\n  enable: true\n  stack: mixed\n",
+            &config.mihomo_config,
+        )
+        .unwrap()
+        .unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(yaml["tun"]["enable"], true);
+        assert_eq!(yaml["tun"]["stack"], "mips");
+        assert_eq!(yaml["tun"]["dns-mode"], "hijack");
+        assert_eq!(yaml["tun"]["congestion-controller"], "bbr");
     }
 
     #[test]

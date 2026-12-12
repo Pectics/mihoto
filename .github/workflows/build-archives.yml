@@ -1,0 +1,83 @@
+name: Build Mihoto archives
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            machine: Advanced Micro Devices X86-64
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            machine: Advanced Micro Devices X86-64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            machine: AArch64
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            machine: AArch64
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: 1.88.0
+          targets: ${{ matrix.target }}
+      - name: Build GNU on the glibc 2.31 baseline
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          mkdir -p target
+          docker run --rm -v "$PWD:/src:ro" -w /src -v "$PWD/target:/target" \
+            -e CARGO_TARGET_DIR=/target \
+            rust:1.88.0-bullseye@sha256:b315f988b86912bafa7afd39a6ded0a497bf850ec36578ca9a3bdd6a14d5db4e \
+            cargo build --release --locked --target "$TARGET"
+      - name: Build static musl binary natively
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          env "CC_${TARGET//-/_}=musl-gcc" cargo build --release --locked --target "$TARGET"
+      - name: Verify architecture, executable and archive
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          test "$(uname -m)" = "${TARGET%%-*}"
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -er '.packages[] | select(.name == "mihoto") | .version')
+          binary="target/$TARGET/release/mihoto"
+          readelf --file-header "$binary" | grep -F "Machine:                           $MACHINE"
+          if [[ $TARGET == *-musl ]]; then
+            headers=$(readelf --program-headers "$binary")
+            [[ $headers != *INTERP* ]]
+          fi
+          "$binary" --version
+          mkdir release-artifacts extracted
+          archive="release-artifacts/mihoto-v$version-$TARGET.tar.gz"
+          tar -C "target/$TARGET/release" -czf "$archive" mihoto
+          test "$(tar -tzf "$archive")" = mihoto
+          tar -xzf "$archive" -C extracted
+          extracted/mihoto --version | grep -Fx "mihoto $version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mihoto-${{ matrix.target }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7

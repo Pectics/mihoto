@@ -59,11 +59,11 @@ Install the latest stable release to `/usr/local/bin/mihoto`:
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh
 ```
 
-Pin a specific stable or release-candidate version with `--version <semver>`, or route both GitHub API metadata and release archive requests through a reverse proxy with `--mirror <url>`:
+Pin a specific stable or release-candidate version with `--version <semver>`, or route release archive downloads through a reverse proxy with `--mirror <url>`. The installer obtains the SHA-256 digest directly from the GitHub API:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --version <semver>
-curl -fsSL https://mirror.example.com/https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --mirror https://mirror.example.com
+curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | sudo sh -s -- --mirror https://mirror.example.com
 ```
 
 ### Release Verification
@@ -208,6 +208,8 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 - **Proxy-preserving download phase**: During `mihoto init` and `mihoto update --core`, all network artifacts are downloaded to temporary files *before* `mihomo.service` is stopped, so hosts routing outbound traffic through an already-running Mihomo instance do not lose connectivity mid-update.
 - **Preflight validation and health-checked rollback**: Staged cores must pass `-v` version checks, and merged configurations must pass `mihomo -t -d /etc/mihomo -f <staged-config>` before cutover. After restarting `mihomo.service`, `mihoto` waits through a 5-second health window and verifies both `systemctl is-active` and an unchanged `NRestarts` counter; on failure or crash-loop, `mihoto` restores the backed-up configuration or binary and recovers the prior service state.
 - **Strict permissions and read-only isolation**: Secret-bearing files (`/etc/mihoto.toml` and `/etc/mihomo/config.yaml`) are persisted atomically with `0600` permissions inside `0750` `/etc/mihomo`. Unprivileged inspection commands never create or rewrite configuration files.
+- **Serialized changes**: Commands that change system state wait for the same lock at `/run/mihoto.lock`, including updates launched by the timer.
+- **Core and configuration cutover**: When `init` or `update --all` installs a new core, that core validates the staged YAML before either file is replaced. A failed service start restores the previous core and configuration. `update --all` refreshes optional assets before applying the pair.
 
 <p align="center">
   <picture>

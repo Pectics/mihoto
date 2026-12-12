@@ -1,10 +1,8 @@
-name: Real host acceptance
-
+name: Linux acceptance matrix
 on:
   workflow_call:
     inputs:
       ref:
-        description: Existing commit or tag to validate
         required: true
         type: string
   workflow_dispatch:
@@ -18,34 +16,164 @@ permissions:
   contents: read
 
 jobs:
-  x86_64:
-    name: Validate systemd and TUN on x86_64
-    runs-on: [self-hosted, linux, systemd, tun, x64]
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: 1.88.0
-      - run: cargo build --locked --release
-      - name: Exercise real systemd lifecycle
-        run: sudo env MIHOTO_SYSTEMD_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 MIHOTO_REAL_MIHOMO=/usr/local/libexec/mihoto-test/mihomo scripts/test-systemd-integration.sh
-      - name: Exercise real TUN routing and cleanup
-        run: sudo env MIHOTO_TUN_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 MIHOTO_REAL_MIHOMO=/usr/local/libexec/mihoto-test/mihomo scripts/test-tun-integration.sh
+  archives:
+    uses: ./.github/workflows/build-archives.yml
+    with:
+      ref: ${{ inputs.ref }}
 
-  aarch64:
-    name: Validate systemd and TUN on aarch64
-    runs-on: [self-hosted, linux, systemd, tun, arm64]
+  distro:
+    name: ${{ matrix.distro }} / ${{ matrix.arch }} / ${{ matrix.libc }}
+    needs: archives
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix:
+        arch: [x86_64, aarch64]
+        libc: [gnu, musl]
+        distro:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:bookworm-slim
+          - debian:trixie-slim
+          - rockylinux:9
+          - fedora:latest
+          - archlinux:base
+        exclude:
+          # The official Arch Linux image is x86_64 only.
+          - arch: aarch64
+            distro: archlinux:base
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          toolchain: 1.88.0
-      - run: cargo build --locked --release
-      - name: Exercise real systemd lifecycle
-        run: sudo env MIHOTO_SYSTEMD_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 MIHOTO_REAL_MIHOMO=/usr/local/libexec/mihoto-test/mihomo scripts/test-systemd-integration.sh
-      - name: Exercise real TUN routing and cleanup
-        run: sudo env MIHOTO_TUN_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 MIHOTO_REAL_MIHOMO=/usr/local/libexec/mihoto-test/mihomo scripts/test-tun-integration.sh
+          name: mihoto-${{ env.TARGET }}
+          path: ${{ runner.temp }}
+      - name: Unpack Mihoto and verify pinned Mihomo
+        id: fixture
+        run: scripts/ci/prepare-fixtures.sh "$TARGET"
+      - name: Check installer, systemd, TUN routing and cleanup
+        env:
+          IMAGE: ${{ matrix.distro }}
+        run: scripts/ci/test-distro.sh "$IMAGE" "$RUNNER_TEMP/mihoto" "$RUNNER_TEMP/mihomo"
+
+  native:
+    name: Native HTTP through TUN / ${{ matrix.arch }}
+    needs: archives
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: mihoto-${{ env.TARGET }}
+          path: ${{ runner.temp }}
+      - name: Unpack Mihoto and verify pinned Mihomo
+        id: fixture
+        run: scripts/ci/prepare-fixtures.sh "$TARGET"
+      - name: Identify the VM and install network tools
+        id: setup
+        run: |
+          uname -mr
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(cat /proc/1/comm)" = systemd
+          sudo -n apt-get -o Acquire::Retries=3 update
+          sudo -n apt-get install -y --no-install-recommends iproute2 nftables jq python3 ethtool
+          iface=$(ip -j -4 route show default | jq -er '.[0].dev')
+          driver=$(ethtool -i "$iface" | awk '/^driver:/ { print $2 }' || true)
+          echo "### ${{ matrix.runner }} · $(uname -mr) · $iface (${driver:-unknown})" >> "$GITHUB_STEP_SUMMARY"
+          systemctl --version
+          nft --version
+
+      - name: Create a TUN device and exercise policy routing
+        id: tun
+        run: |
+          sudo -n unshare --net bash -euxo pipefail <<'PROBE'
+          ip tuntap add dev probe0 mode tun
+          ip link set probe0 up
+          ip route add 192.0.2.50/32 dev probe0 table 2022
+          ip rule add priority 100 to 192.0.2.50/32 lookup 2022
+          ip route get 192.0.2.50 | grep -F 'dev probe0 table 2022'
+          PROBE
+
+      - name: Count a loopback packet with nftables and remove the rule
+        id: nft
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo -n unshare --net bash -euxo pipefail <<'PROBE'
+          ip link set lo up
+          nft add table inet probe
+          nft 'add chain inet probe out { type filter hook output priority 0; }'
+          nft add rule inet probe out ip daddr 127.0.0.1 udp dport 18080 counter
+          printf probe > /dev/udp/127.0.0.1/18080
+          nft list chain inet probe out | grep -E 'counter packets [1-9]'
+          nft delete table inet probe
+          test -z "$(nft list tables)"
+          PROBE
+
+      - name: Exercise the systemd service and timer lifecycle
+        id: lifecycle
+        run: |
+          sudo -n env MIHOTO_SYSTEMD_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 \
+            MIHOTO_BIN="$RUNNER_TEMP/mihoto" timeout 180 scripts/test-systemd-integration.sh
+
+      - name: Verify Mihomo rules, HTTP through TUN and cleanup
+        id: traffic
+        shell: bash
+        run: |
+          for stack in system mips; do
+            echo "Checking $stack" | tee -a "$RUNNER_TEMP/network.log"
+            sudo -n env MIHOTO_TUN_INTEGRATION=1 MIHOTO_ALLOW_SYSTEMD_MUTATION=1 \
+              MIHOTO_BIN="$RUNNER_TEMP/mihoto" MIHOTO_REAL_MIHOMO="$RUNNER_TEMP/mihomo" \
+              MIHOTO_TUN_STACK="$stack" timeout 180 scripts/test-hosted-network.sh \
+              | tee -a "$RUNNER_TEMP/network.log"
+          done
+
+      - name: Show service diagnostics on failure
+        if: failure() && (steps.traffic.outcome == 'failure' || steps.lifecycle.outcome == 'failure')
+        run: sudo -n journalctl --no-pager -u mihomo.service -n 80
+
+      - name: Report coverage
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          | Check | Outcome |
+          | --- | --- |
+          | ${{ matrix.runner }} setup | ${{ steps.setup.outcome }} |
+          | TUN and policy route | ${{ steps.tun.outcome }} |
+          | nftables | ${{ steps.nft.outcome }} |
+          | Mihomo archive and digest | ${{ steps.fixture.outcome }} |
+          | systemd lifecycle | ${{ steps.lifecycle.outcome }} |
+          | Mihomo routing, HTTP through TUN and cleanup | ${{ steps.traffic.outcome }} |
+
+          SUMMARY
+          if [[ -f "$RUNNER_TEMP/network.log" ]]; then
+            grep -E '^Checking |^HTTP through mihoto-tun0:|^192\.0\.2\.50 via ' "$RUNNER_TEMP/network.log" \
+              | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo 'This tests the GitHub VM kernel and an isolated IPv4 network. Physical NICs and other kernels are outside its scope.' >> "$GITHUB_STEP_SUMMARY"

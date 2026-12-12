@@ -12,6 +12,7 @@ pub(crate) enum BinaryPlan<H> {
 /// External operations required by the initialization workflow.
 pub(crate) trait InitOperations {
     type BinaryHandle;
+    type InstallBackup;
 
     fn prepare_binary(
         &self,
@@ -21,11 +22,15 @@ pub(crate) trait InitOperations {
     fn install_binary(
         &self,
         handle: Self::BinaryHandle,
-    ) -> impl Future<Output = Result<StageStatus>>;
+    ) -> impl Future<Output = Result<Self::InstallBackup>>;
+    fn rollback_binary_install(
+        &self,
+        backup: Self::InstallBackup,
+    ) -> impl Future<Output = Result<()>>;
     fn ensure_remote_config(
         &self,
         force: bool,
-        binary: Option<&Self::BinaryHandle>,
+        binary: Option<&mut Self::BinaryHandle>,
     ) -> impl Future<Output = Result<StageStatus>>;
     fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
     fn ensure_ui(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;

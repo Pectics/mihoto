@@ -287,6 +287,34 @@ async fn restart_counter_growth_rolls_back_even_while_service_is_active() {
 }
 
 #[tokio::test]
+async fn unchanged_subscription_still_restarts_mihomo() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_yaml = "rules: []\n";
+    let source = dir.path().join("subscription.yaml");
+    fs::write(&source, config_yaml).unwrap();
+    fs::write(dir.path().join("config.yaml"), config_yaml).unwrap();
+    let binary = fake_mihomo(dir.path(), 0);
+    let systemctl = fake_systemctl(dir.path(), 0);
+    let mihoto = Mihoto::from_config(Config {
+        config_url: reqwest::Url::from_file_path(source).unwrap().into(),
+        mihomo_binary_path: binary.display().to_string(),
+        mihomo_config_root: dir.path().display().to_string(),
+        ..Config::default()
+    });
+
+    mihoto
+        .update_config_and_restart_with_program(&Client::new(), &systemctl, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("config.yaml")).unwrap(),
+        config_yaml
+    );
+    let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
+    assert_eq!(calls.matches("restart mihomo.service").count(), 1);
+}
+
+#[tokio::test]
 async fn updated_remote_config_is_private() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

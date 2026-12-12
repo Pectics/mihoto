@@ -137,6 +137,8 @@ pub enum TunStack {
     Gvisor,
     #[serde(rename = "mixed", alias = "Mixed")]
     Mixed,
+    #[serde(rename = "mips", alias = "Mips")]
+    Mips,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -190,6 +192,8 @@ pub struct TunConfig {
     pub enable: Option<bool>,
     pub device: Option<String>,
     pub stack: Option<TunStack>,
+    #[serde(alias = "dns-mode")]
+    pub dns_mode: Option<String>,
     pub dns_hijack: Option<Vec<String>>,
     pub auto_route: Option<bool>,
     pub auto_detect_interface: Option<bool>,
@@ -228,6 +232,8 @@ pub struct TunConfig {
     pub udp_timeout: Option<i64>,
     pub icmp_timeout: Option<i64>,
     pub disable_icmp_forwarding: Option<bool>,
+    #[serde(alias = "congestion-controller")]
+    pub congestion_controller: Option<String>,
     pub file_descriptor: Option<i32>,
     pub inet4_route_address: Option<Vec<String>>,
     pub inet6_route_address: Option<Vec<String>>,

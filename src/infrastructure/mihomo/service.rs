@@ -12,7 +12,7 @@ use anyhow::{anyhow, Result};
 use colored::Colorize;
 use tempfile::NamedTempFile;
 
-use super::{Mihoto, StageStatus};
+use super::{core::restore_file, Mihoto, ServiceBackup, StageStatus, SERVICE_HEALTH_DELAY};
 
 impl Mihoto {
     /// Write the systemd unit file.  Skips if the file already exists with identical content.
@@ -68,19 +68,58 @@ impl Mihoto {
             ));
         }
 
+        if !is_active {
+            let program = Path::new("systemctl");
+            let restarts =
+                Systemctl::property_u64_with_program(program, "mihomo.service", "NRestarts")?;
+            Systemctl::with_program(program)
+                .start("mihomo.service")
+                .execute()?;
+            self.verify_service_with_program(program, SERVICE_HEALTH_DELAY, restarts)
+                .await?;
+        }
         if !is_enabled {
             Systemctl::new().enable("mihomo.service").execute()?;
-        }
-        if !is_active {
-            Systemctl::new().start("mihomo.service").execute()?;
         }
         Ok(StageStatus::Installed)
     }
 
-    pub async fn restart_service(&self) -> Result<StageStatus> {
-        println!("{} Restarting mihomo.service...", DETAIL_PREFIX.cyan());
-        Systemctl::new().restart("mihomo.service").execute()?;
-        Ok(StageStatus::Installed)
+    /// Returns whether the previous unit is back on disk and loaded. Autostart
+    /// errors alone should not prevent restarting a previously active service.
+    pub(super) fn restore_service_backup(
+        &self,
+        backup: ServiceBackup,
+        program: &Path,
+        errors: &mut Vec<String>,
+    ) -> bool {
+        let path = Path::new(&self.mihomo_target_service_path);
+        let enabled = Systemctl::is_enabled_with_program(program, "mihomo.service");
+        // Disable the replacement while its [Install] section is still available.
+        if enabled && !backup.was_enabled {
+            if let Err(error) = Systemctl::with_program(program)
+                .disable_now("mihomo.service")
+                .execute()
+            {
+                errors.push(format!("failed to disable mihomo.service: {error:#}"));
+            }
+        }
+        let restored = restore_file(backup.unit, path, "old service unit");
+        if let Err(error) = &restored {
+            errors.push(format!("{error:#}"));
+        }
+        let reloaded = Systemctl::with_program(program).daemon_reload().execute();
+        if let Err(error) = &reloaded {
+            errors.push(format!("systemctl daemon-reload failed: {error:#}"));
+        }
+        if !enabled && backup.was_enabled {
+            if let Err(error) = Systemctl::with_program(program)
+                .enable("mihomo.service")
+                .execute()
+            {
+                errors.push(format!("failed to enable mihomo.service: {error:#}"));
+            }
+        }
+        restored.is_ok() && reloaded.is_ok()
     }
 }
 

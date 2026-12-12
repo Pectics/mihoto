@@ -28,6 +28,21 @@ fn removed_commands_are_rejected() {
     }
 }
 
+#[test]
+fn update_rejects_multiple_component_flags() {
+    let components = ["--config", "--ui", "--core", "--geodata", "--all"];
+    for (index, first) in components.iter().enumerate() {
+        for second in &components[index + 1..] {
+            Command::cargo_bin("mihoto")
+                .unwrap()
+                .args(["update", first, second])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("cannot be used with"));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_commands_do_not_need_config_or_real_systemd() {

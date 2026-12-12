@@ -73,7 +73,7 @@ main() {
 		metadata_url="$API_BASE/releases/latest"
 	fi
 	ensure_jq
-	download_file "$metadata_url" "$tmp_dir/release.json"
+	download_file "$metadata_url" "$tmp_dir/release.json" metadata
 	metadata_tag=$(jq -er '.tag_name | strings' "$tmp_dir/release.json") ||
 		err 'release metadata did not contain a valid tag_name'
 	validate_release_tag "$metadata_tag"
@@ -85,7 +85,11 @@ main() {
 	asset="mihoto-$tag-$arch.tar.gz"
 	expected_sha=$(release_asset_sha256 "$tmp_dir/release.json" "$asset")
 	archive="$tmp_dir/$asset"
-	download_file "$DOWNLOAD_BASE/$tag/$asset" "$archive"
+	archive_url="$DOWNLOAD_BASE/$tag/$asset"
+	if [ -n "$mirror" ]; then
+		archive_url="${mirror%/}/$archive_url"
+	fi
+	download_file "$archive_url" "$archive"
 	verify_checksum "$expected_sha" "$archive"
 
 	if [ "$(tar -tzf "$archive")" != 'mihoto' ]; then
@@ -116,7 +120,7 @@ Usage: install.sh [--version <semver>] [--mirror <url>]
 
 Installs the latest stable Mihoto release by default. Use --version for a
 specific stable or RC release. Installs jq with apt-get, dnf, or pacman if needed.
-Use --mirror to proxy both the GitHub API and archive requests.
+Use --mirror to proxy archive downloads. Release metadata comes directly from GitHub.
 EOF
 }
 
@@ -199,14 +203,17 @@ validate_release_tag() {
 download_file() {
 	url=$1
 	destination=$2
-	if [ -n "$mirror" ]; then
-		url="${mirror%/}/$url"
-	fi
-	case "$downloader" in
-		curl)
+	case "$downloader:${3:-archive}" in
+		curl:metadata)
+			curl -sSf --output "$destination" "$url" || err 'failed to fetch release metadata from GitHub'
+			;;
+		wget:metadata)
+			wget --max-redirect=0 -qO "$destination" "$url" || err 'failed to fetch release metadata from GitHub'
+			;;
+		curl:archive)
 			curl -sSfL --output "$destination" "$url" || err "failed to download $url"
 			;;
-		wget)
+		wget:archive)
 			wget -qO "$destination" "$url" || err "failed to download $url"
 			;;
 	esac

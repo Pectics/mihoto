@@ -14,7 +14,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 use reqwest::Client;
-use tempfile::TempPath;
+use tempfile::{NamedTempFile, TempPath};
 
 pub(super) const SERVICE_HEALTH_DELAY: Duration = Duration::from_secs(5);
 
@@ -32,6 +32,21 @@ pub struct Mihoto {
 pub(crate) struct StagedBinary {
     path: TempPath,
     version: String,
+    config: Option<NamedTempFile>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CoreInstallBackup {
+    binary: Option<NamedTempFile>,
+    config: Option<Option<NamedTempFile>>,
+    service: Option<ServiceBackup>,
+    was_active: bool,
+}
+
+#[derive(Debug)]
+struct ServiceBackup {
+    unit: Option<NamedTempFile>,
+    was_enabled: bool,
 }
 
 #[cfg(test)]
