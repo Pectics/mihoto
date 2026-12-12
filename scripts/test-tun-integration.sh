@@ -14,6 +14,7 @@ blocked() {
 command -v ip >/dev/null || blocked "ip is unavailable"
 command -v curl >/dev/null || blocked "curl is unavailable"
 command -v nft >/dev/null || blocked "nft is unavailable"
+command -v jq >/dev/null || blocked "jq is unavailable"
 stack=${MIHOTO_TUN_STACK:-system}
 case "$stack" in
 	system|mips) ;;
@@ -121,9 +122,13 @@ systemctl show mihomo.service -p CapabilityBoundingSet --value |
 systemctl show mihomo.service -p CapabilityBoundingSet --value |
 	tr '[:lower:]' '[:upper:]' |
 	grep -Fq CAP_NET_RAW
-grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq 'enable: true'
-grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq "stack: $stack"
-grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq 'device: mihoto-tun0'
+check_stack() {
+	curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:19090/configs |
+		jq -e --arg stack "$stack" '
+			.tun | select(.enable and .device == "mihoto-tun0" and (.stack | ascii_downcase) == $stack)
+			| {device, stack}'
+}
+check_stack
 ip route show table all | grep -F '198.18.0.0/15' | grep -Fq 'dev mihoto-tun0'
 ip rule show | grep -Fq 'lookup 2022'
 nft list ruleset 2>/dev/null | grep -iq mihomo
@@ -135,6 +140,7 @@ if [ "${MIHOTO_TUN_HTTP_TEST:-}" = 1 ]; then
 	sed -i -e 's/^auto_redirect = true$/auto_redirect = false/' \
 		-e 's/^route_address = .*/route_address = ["192.0.2.50\/32"]/' /etc/mihoto.toml
 	/usr/local/bin/mihoto apply
+	check_stack
 	route=$(ip route get 192.0.2.50)
 	echo "$route"
 	case "$route" in
