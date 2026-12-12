@@ -13,8 +13,14 @@ blocked() {
 [ -c /dev/net/tun ] || blocked "/dev/net/tun is unavailable"
 command -v ip >/dev/null || blocked "ip is unavailable"
 command -v curl >/dev/null || blocked "curl is unavailable"
+command -v nft >/dev/null || blocked "nft is unavailable"
+stack=${MIHOTO_TUN_STACK:-system}
+case "$stack" in
+	system|mips) ;;
+	*) blocked "unsupported test stack: $stack" ;;
+esac
 
-repo_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 mihoto_source=${MIHOTO_BIN:-"$repo_root/target/release/mihoto"}
 mihomo_source=${MIHOTO_REAL_MIHOMO:-}
 [ -x "$mihoto_source" ] || blocked "built mihoto binary not found at $mihoto_source"
@@ -73,7 +79,7 @@ printf '%s\n' \
 	'' \
 	'[mihomo_config.tun]' \
 	'enable = true' \
-	'stack = "system"' \
+	"stack = \"$stack\"" \
 	'device = "mihoto-tun0"' \
 	'auto_route = true' \
 	'auto_redirect = true' \
@@ -116,10 +122,40 @@ systemctl show mihomo.service -p CapabilityBoundingSet --value |
 	tr '[:lower:]' '[:upper:]' |
 	grep -Fq CAP_NET_RAW
 grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq 'enable: true'
+grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq "stack: $stack"
 grep -A6 '^tun:' /etc/mihomo/config.yaml | grep -Fq 'device: mihoto-tun0'
 ip route show table all | grep -F '198.18.0.0/15' | grep -Fq 'dev mihoto-tun0'
 ip rule show | grep -Fq 'lookup 2022'
 nft list ruleset 2>/dev/null | grep -iq mihomo
+echo "MIHOMO TUN, POLICY ROUTING AND NFTABLES PASSED"
+
+if [ "${MIHOTO_TUN_HTTP_TEST:-}" = 1 ]; then
+	# test-hosted-network.sh provides a private HTTP endpoint. Disable TCP
+	# redirection so a successful request must exercise the TUN data path.
+	sed -i -e 's/^auto_redirect = true$/auto_redirect = false/' \
+		-e 's/^route_address = .*/route_address = ["192.0.2.50\/32"]/' /etc/mihoto.toml
+	/usr/local/bin/mihoto apply
+	route=$(ip route get 192.0.2.50)
+	echo "$route"
+	case "$route" in
+		*'dev mihoto-tun0 table 2022'*) ;;
+		*) echo "HTTP route bypassed mihoto-tun0 or table 2022" >&2; exit 1 ;;
+	esac
+	tun_bytes() {
+		ip -j -s link show dev mihoto-tun0 | jq -er ".[0].stats64.$1.bytes"
+	}
+	tx=$(tun_bytes tx)
+	rx=$(tun_bytes rx)
+	reply=$(curl --noproxy '*' -fsS --max-time 10 http://192.0.2.50:18080/probe)
+	[ "$reply" = mihoto-e2e ] || { echo "Unexpected HTTP response through TUN" >&2; exit 1; }
+	tx_after=$(tun_bytes tx)
+	rx_after=$(tun_bytes rx)
+	tx_delta=$((tx_after - tx))
+	rx_delta=$((rx_after - rx))
+	echo "HTTP through mihoto-tun0: TX +$tx_delta B, RX +$rx_delta B"
+	[ "$tx_delta" -gt 0 ]
+	[ "$rx_delta" -gt 0 ]
+fi
 
 /usr/local/bin/mihoto stop
 attempt=0
@@ -135,7 +171,7 @@ done
 /usr/local/bin/mihoto uninstall --purge --yes
 snapshot_routes > "$state_dir/routes.after"
 ip rule show > "$state_dir/rules.after"
-cmp "$state_dir/routes.before" "$state_dir/routes.after"
-cmp "$state_dir/rules.before" "$state_dir/rules.after"
+diff -u "$state_dir/routes.before" "$state_dir/routes.after"
+diff -u "$state_dir/rules.before" "$state_dir/rules.after"
 
 echo "TUN INTEGRATION PASSED"

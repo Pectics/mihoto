@@ -79,82 +79,10 @@ jobs:
           scripts/check-product-contract.sh
 
   build:
-    name: Build ${{ matrix.target }}
     needs: [validate, quality]
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            cross: false
-            machine: Advanced Micro Devices X86-64
-          - target: x86_64-unknown-linux-musl
-            cross: true
-            machine: Advanced Micro Devices X86-64
-          - target: aarch64-unknown-linux-gnu
-            cross: true
-            machine: AArch64
-          - target: aarch64-unknown-linux-musl
-            cross: true
-            machine: AArch64
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ needs.validate.outputs.tag }}
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: 1.88.0
-          targets: ${{ matrix.target }}
-      - name: Install the pinned cross builder
-        if: matrix.cross
-        run: cargo install cross --version 0.2.5 --locked
-      - name: Build release binary
-        run: |
-          if [ "${{ matrix.cross }}" = true ]; then
-            cross build --locked --release --target "${{ matrix.target }}"
-          else
-            cargo build --locked --release --target "${{ matrix.target }}"
-          fi
-      - name: Install emulators for smoke tests
-        if: startsWith(matrix.target, 'aarch64-')
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes qemu-user-static libc6-arm64-cross libgcc-s1-arm64-cross
-      - name: Verify binary and archive
-        env:
-          TAG: ${{ needs.validate.outputs.tag }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          MACHINE: ${{ matrix.machine }}
-        run: |
-          set -eu
-          binary="target/$TARGET/release/mihoto"
-          test -x "$binary"
-          readelf --file-header "$binary" | grep -F "Machine:                           $MACHINE"
-          case "$TARGET" in
-            x86_64-*) "$binary" --version ;;
-            aarch64-unknown-linux-gnu) qemu-aarch64-static -L /usr/aarch64-linux-gnu "$binary" --version ;;
-            aarch64-unknown-linux-musl) qemu-aarch64-static "$binary" --version ;;
-          esac
-          mkdir -p release-artifacts
-          archive="release-artifacts/mihoto-$TAG-$TARGET.tar.gz"
-          tar -C "target/$TARGET/release" -czf "$archive" mihoto
-          test "$(tar -tzf "$archive")" = mihoto
-          mkdir extracted
-          tar -xzf "$archive" -C extracted
-          test -x extracted/mihoto
-          case "$TARGET" in
-            x86_64-*) extracted/mihoto --version | grep -F "$VERSION" ;;
-            aarch64-unknown-linux-gnu) qemu-aarch64-static -L /usr/aarch64-linux-gnu extracted/mihoto --version | grep -F "$VERSION" ;;
-            aarch64-unknown-linux-musl) qemu-aarch64-static extracted/mihoto --version | grep -F "$VERSION" ;;
-          esac
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: mihoto-${{ matrix.target }}
-          path: release-artifacts/
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/build-archives.yml
+    with:
+      ref: ${{ needs.validate.outputs.tag }}
 
   assemble:
     name: Assemble immutable release artifacts
