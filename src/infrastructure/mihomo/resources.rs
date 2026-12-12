@@ -8,6 +8,7 @@ use colored::Colorize;
 use reqwest::Client;
 use tempfile::NamedTempFile;
 
+use super::core::{backup_file, restore_file};
 use super::{Mihoto, StageStatus};
 
 impl Mihoto {
@@ -50,11 +51,28 @@ impl Mihoto {
         if staged_assets.is_empty() {
             return Ok(StageStatus::Skipped("geodata present".to_string()));
         }
-        for (staged, target) in staged_assets {
-            staged
-                .persist(&target)
-                .map_err(|error| error.error)
-                .with_context(|| format!("failed to install GeoData at {}", target.display()))?;
+        // A failed persist leaves its own target untouched. Only earlier files
+        // can need rollback, so a single-file update needs no backup.
+        let mut backups = Vec::new();
+        for (_, target) in &staged_assets[..staged_assets.len() - 1] {
+            let backup = backup_file(target)
+                .with_context(|| format!("failed to back up GeoData at {}", target.display()))?;
+            backups.push((target.clone(), backup));
+        }
+        for (installed, (staged, target)) in staged_assets.into_iter().enumerate() {
+            if let Err(error) = staged.persist(&target) {
+                let mut errors = vec![format!(
+                    "failed to install GeoData at {}: {}",
+                    target.display(),
+                    error.error
+                )];
+                for (path, backup) in backups.into_iter().take(installed).rev() {
+                    if let Err(error) = restore_file(backup, &path, "old GeoData") {
+                        errors.push(format!("rollback failed for {}: {error:#}", path.display()));
+                    }
+                }
+                anyhow::bail!("{}", errors.join("; "));
+            }
         }
 
         Ok(StageStatus::Installed)

@@ -368,8 +368,8 @@ impl Mihoto {
     }
 }
 
-fn backup_file(path: &Path) -> Result<Option<NamedTempFile>> {
-    if !path.exists() {
+pub(super) fn backup_file(path: &Path) -> Result<Option<NamedTempFile>> {
+    if !path.try_exists()? {
         return Ok(None);
     }
     let parent = path
