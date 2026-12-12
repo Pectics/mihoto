@@ -27,6 +27,8 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
 | `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
 
+**Migration note.** If you are upgrading from an older release with a non-empty custom top-level `remote_mihomo_binary_url` and no digest, add the top-level `remote_mihomo_binary_sha256` key to the same TOML file before the next custom core download. Set it to a trusted, independently obtained 64-hex-digit SHA-256 digest of the compressed `.gz` archive and refresh it whenever the archive changes. Users relying on automatic stable or alpha release lookup need no configuration change.
+
 ## `[mihomo_config]` Merge Semantics
 
 1. **Sparse patch generation**: Every field in `[mihomo_config]` is optional. Omitted keys produce no YAML patch and leave upstream subscription values untouched.
