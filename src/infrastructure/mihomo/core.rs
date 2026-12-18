@@ -145,7 +145,7 @@ impl Mihoto {
         let target = Path::new(&self.mihomo_target_binary_path);
         let config_path = config
             .as_ref()
-            .map(|config| config.path())
+            .map(|config| config.effective.path())
             .unwrap_or_else(|| Path::new(&self.mihomo_target_config_path));
         if config.is_some() || mode == InstallMode::Update || config_path.try_exists()? {
             self.validate_config_with_binary(&staged, config_path)?;
@@ -171,8 +171,7 @@ impl Mihoto {
         let mut backup = CoreInstallBackup {
             binary: backup_file(target)?,
             config: config
-                .as_ref()
-                .map(|_| self.backup_current_config())
+                .map(|staged| self.prepare_config_install(staged))
                 .transpose()?,
             service,
             was_active,
@@ -185,8 +184,8 @@ impl Mihoto {
                     .execute()?;
             }
             staged.persist(target).map_err(|error| error.error)?;
-            if let Some(config) = config {
-                self.install_staged_config(config)?;
+            if let Some(config) = &mut backup.config {
+                config.install()?;
             }
             if mode == InstallMode::Update && was_active {
                 self.restart_and_verify_with_program(systemctl_program, health_delay)
@@ -236,7 +235,7 @@ impl Mihoto {
             errors.push(format!("{error:#}"));
         }
         if let Some(config) = backup.config {
-            if let Err(error) = self.restore_config_backup(config) {
+            if let Err(error) = config.restore() {
                 errors.push(format!("{error:#}"));
             }
         }
@@ -657,15 +656,20 @@ mod tests {
                 .ensure_remote_config(&client, false, Some(&mut handle))
                 .await
                 .unwrap(),
-            StageStatus::Installed
+            (StageStatus::Installed, None)
         ));
         assert!(!target.exists());
+        assert!(!mihoto.snapshot_path().exists());
         let program = service(dir.path(), false, "");
         mihoto
             .install_binary_with_program(handle, &program, Duration::ZERO, InstallMode::Init)
             .await
             .unwrap();
         assert_eq!(fs::read(&target).unwrap(), binary);
+        assert_eq!(
+            fs::read_to_string(mihoto.snapshot_path()).unwrap(),
+            "rules:\n  - MATCH,DIRECT\n"
+        );
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o755
@@ -872,6 +876,8 @@ esac
         );
         let old_core = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
         fs::write(&mihoto.mihomo_target_service_path, "old unit").unwrap();
+        let snapshot = mihoto.snapshot_path();
+        fs::write(&snapshot, "# old subscription\nrules: []\n").unwrap();
         let subscription = dir.path().join("subscription.yaml");
         let new_config = "tun:\n  stack: mips\n";
         fs::write(&subscription, new_config).unwrap();
@@ -885,6 +891,10 @@ esac
         assert_eq!(
             fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
             "rules: []\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&snapshot).unwrap(),
+            "# old subscription\nrules: []\n"
         );
         let program = service(dir.path(), true, "");
         let backup = mihoto
@@ -900,6 +910,7 @@ esac
             candidate(0)
         );
 
+        assert_eq!(fs::read_to_string(&snapshot).unwrap(), new_config);
         fs::write(&mihoto.mihomo_target_service_path, "replacement unit").unwrap();
         mihoto
             .restore_installation(backup, &program, Duration::ZERO)
@@ -912,6 +923,10 @@ esac
         assert_eq!(
             fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
             "rules: []\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&snapshot).unwrap(),
+            "# old subscription\nrules: []\n"
         );
         assert_eq!(
             fs::read_to_string(&mihoto.mihomo_target_service_path).unwrap(),
@@ -984,7 +999,11 @@ esac
                     .unwrap();
                 let installed = fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap();
                 assert!(installed.contains("mixed-port: 7890"));
-                assert!(!installed.contains("# previous"));
+                assert_eq!(installed.contains("# previous"), !changed);
+                assert_eq!(
+                    fs::read_to_string(mihoto.snapshot_path()).unwrap(),
+                    "rules: []\nmixed-port: 1111\n"
+                );
                 let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
                 if active && changed {
                     assert_eq!(outcome, UpdateOutcome::Restarted);
@@ -1032,7 +1051,11 @@ esac
         let source = dir.path().join("subscription.yaml");
         fs::write(&source, "mixed-port: 7890\n").unwrap();
         mihoto.config.config_url = reqwest::Url::from_file_path(source).unwrap().into();
-        // Remove the validated staging path so the config rename fails after the core swap.
+        // A missing effective file needs no content comparison. Remove its staging
+        // path after validation to make the rename fail after the core and snapshot switch.
+        fs::remove_file(&mihoto.mihomo_target_config_path).unwrap();
+        let snapshot = mihoto.snapshot_path();
+        fs::write(&snapshot, "rules: []\n").unwrap();
         let binary = br#"#!/bin/sh
 case "$1" in
 -v) echo 'Mihomo Meta v2.0.0' ;;
@@ -1055,10 +1078,8 @@ esac
             fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
             original
         );
-        assert_eq!(
-            fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
-            "rules: []\n"
-        );
+        assert!(!Path::new(&mihoto.mihomo_target_config_path).exists());
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), "rules: []\n");
         assert_eq!(
             fs::read_to_string(dir.path().join("calls")).unwrap(),
             "is-active --quiet mihomo.service\n"
@@ -1066,7 +1087,43 @@ esac
     }
 
     #[tokio::test]
-    async fn combined_update_switches_or_restores_both_files() {
+    async fn cached_init_with_candidate_validates_before_replacing_effective_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        let mihoto = installation(dir.path(), false);
+        let program = service(dir.path(), false, "");
+        let cached = "tun: {enable: false}\n";
+        fs::write(mihoto.snapshot_path(), cached).unwrap();
+        for validation_exit in [1, 0] {
+            let mut staged = mihoto
+                .stage_binary(&archive(&candidate(validation_exit)))
+                .unwrap();
+            mihoto
+                .ensure_remote_config(&Client::new(), false, Some(&mut staged))
+                .await
+                .unwrap();
+            let result = mihoto
+                .install_binary_with_program(staged, &program, Duration::ZERO, InstallMode::Init)
+                .await;
+            if validation_exit != 0 {
+                assert!(result.unwrap_err().to_string().contains("Mihomo rejected"));
+                assert!(!dir.path().join("calls").exists());
+                assert_eq!(
+                    fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
+                    "rules: []\n"
+                );
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
+                    cached
+                );
+            }
+            assert_eq!(fs::read_to_string(mihoto.snapshot_path()).unwrap(), cached);
+        }
+    }
+
+    #[tokio::test]
+    async fn combined_update_switches_or_restores_core_config_and_subscription() {
         let server = MockServer::start().await;
         let archive = archive(&candidate(0));
         let body = fs::read(archive.path()).unwrap();
@@ -1085,6 +1142,10 @@ esac
                 "case \"$1\" in -v) echo 'Mihomo v1.19.30';; *) exit 2;; esac",
             );
             let old_core = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
+            let snapshot = mihoto.snapshot_path();
+            let original = "# prior subscription\nrules: []\n";
+            fs::write(&snapshot, original).unwrap();
+            mihoto.config.mihomo_config.mixed_port = Some(7890);
             let subscription = dir.path().join("subscription.yaml");
             let new_config = "tun:\n  stack: mips\n";
             fs::write(&subscription, new_config).unwrap();
@@ -1103,9 +1164,17 @@ esac
                 fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
                 if fail { old_core } else { candidate(0) },
             );
+            let installed = fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap();
+            if fail {
+                assert_eq!(installed, "rules: []\n");
+            } else {
+                let yaml: serde_yaml::Value = serde_yaml::from_str(&installed).unwrap();
+                assert_eq!(yaml["tun"]["stack"], "mips");
+                assert_eq!(yaml["mixed-port"], 7890);
+            }
             assert_eq!(
-                fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
-                if fail { "rules: []\n" } else { new_config },
+                fs::read_to_string(snapshot).unwrap(),
+                if fail { original } else { new_config }
             );
             let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
             if active {

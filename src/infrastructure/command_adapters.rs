@@ -15,7 +15,7 @@ pub(crate) struct MihotoCommands<'a> {
 
 impl ApplyOperations for MihotoCommands<'_> {
     fn apply(&self) -> impl Future<Output = Result<()>> {
-        self.mihoto.apply()
+        self.mihoto.apply(self.manager_config_path)
     }
 
     fn reconcile_timer(&self) -> Result<()> {

@@ -1,13 +1,13 @@
 use crate::application::ports::UpdateOutcome;
-use crate::infrastructure::config_source::fetch_config;
-use crate::infrastructure::config_store::{apply_mihomo_override, read_effective_mihomo_config};
+use crate::infrastructure::config_source::{check_subscription_source, fetch_config};
+use crate::infrastructure::config_store::apply_mihomo_override;
 use crate::infrastructure::download::{mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::try_decode_base64_file_inplace;
 use crate::infrastructure::systemctl::Systemctl;
 
 use std::fs;
 use std::os::unix::prelude::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -16,8 +16,99 @@ use colored::Colorize;
 use reqwest::Client;
 use tempfile::NamedTempFile;
 
-use super::core::{core_command_output, installed_mihomo_version};
+use super::core::{core_command_output, installed_mihomo_version, restore_file};
 use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
+
+/// Keep the decoded subscription separate from the YAML passed to Mihomo.
+/// A cache hit only stages the effective file.
+pub(super) struct StagedConfig {
+    pub(super) effective: NamedTempFile,
+    snapshot: Option<NamedTempFile>,
+}
+
+/// Prepare private backups and sync both files before stopping the service.
+/// Track successful renames so a partial installation only undoes those files.
+#[derive(Debug)]
+pub(crate) struct ConfigTransaction {
+    had_previous_config: bool,
+    pending: Vec<(NamedTempFile, FileBackup)>,
+    installed: Vec<FileBackup>,
+}
+
+#[derive(Debug)]
+struct FileBackup {
+    target: PathBuf,
+    previous: Option<NamedTempFile>,
+}
+
+impl ConfigTransaction {
+    fn prepare(&mut self, staged: NamedTempFile, target: &Path) -> Result<()> {
+        let previous = if target.try_exists()? {
+            let file = private_copy(target, target.parent().context("missing config directory")?)?;
+            file.as_file().sync_all()?;
+            Some(file)
+        } else {
+            None
+        };
+        staged.as_file().sync_all()?;
+        self.pending.push((
+            staged,
+            FileBackup {
+                target: target.to_path_buf(),
+                previous,
+            },
+        ));
+        Ok(())
+    }
+
+    pub(super) fn install(&mut self) -> Result<()> {
+        for (staged, backup) in self.pending.drain(..) {
+            staged
+                .persist(&backup.target)
+                .map_err(|error| error.error)
+                .with_context(|| format!("failed to install {}", backup.target.display()))?;
+            self.installed.push(backup);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore(self) -> Result<bool> {
+        let mut errors = Vec::new();
+        for FileBackup { target, previous } in self.installed.into_iter().rev() {
+            if let Err(error) = restore_file(previous, &target, "previous config file") {
+                errors.push(format!("{}: {error:#}", target.display()));
+            }
+        }
+        anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
+        Ok(self.had_previous_config)
+    }
+}
+
+// Unlike fs::copy, this never copies potentially permissive source modes.
+fn private_copy(source: &Path, root: &Path) -> Result<NamedTempFile> {
+    let mut copy = NamedTempFile::new_in(root)?;
+    copy.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    std::io::copy(&mut fs::File::open(source)?, &mut copy)?;
+    Ok(copy)
+}
+
+fn same_config(current: &Path, candidate: &Path) -> Result<bool> {
+    let current = fs::read(current)?;
+    let candidate = fs::read(candidate)?;
+    if current == candidate {
+        return Ok(true);
+    }
+    // Preserve comments and formatting on semantic no-ops. A valid
+    // subscription can also repair an unreadable YAML document.
+    let parse = |bytes: &[u8]| -> serde_yaml::Result<serde_yaml::Value> {
+        let mut value: serde_yaml::Value = serde_yaml::from_slice(bytes)?;
+        value.apply_merge()?;
+        Ok(value)
+    };
+    let candidate = parse(&candidate)?;
+    Ok(parse(&current).is_ok_and(|value| value == candidate))
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) enum SubscriptionUpdate {
@@ -77,34 +168,6 @@ impl Mihoto {
     pub fn validate_installed_config(&self) -> Result<StageStatus> {
         self.validate_mihomo_config(Path::new(&self.mihomo_target_config_path))?;
         Ok(StageStatus::Installed)
-    }
-
-    pub(super) fn backup_current_config(&self) -> Result<Option<NamedTempFile>> {
-        let target = Path::new(&self.mihomo_target_config_path);
-        if !target.exists() {
-            return Ok(None);
-        }
-        let backup = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
-        fs::copy(target, backup.path())?;
-        fs::set_permissions(backup.path(), fs::Permissions::from_mode(0o600))?;
-        backup.as_file().sync_all()?;
-        Ok(Some(backup))
-    }
-
-    pub(super) fn restore_config_backup(&self, backup: Option<NamedTempFile>) -> Result<bool> {
-        let target = Path::new(&self.mihomo_target_config_path);
-        match backup {
-            Some(backup) => {
-                super::core::restore_file(Some(backup), target, "old config")?;
-                Ok(true)
-            }
-            None => {
-                if target.exists() {
-                    fs::remove_file(target)?;
-                }
-                Ok(false)
-            }
-        }
     }
 }
 
@@ -199,26 +262,56 @@ mod tests {
             0o750
         );
 
-        assert!(mihoto.backup_current_config().unwrap().is_none());
-        fs::write(&mihoto.mihomo_target_config_path, "old config").unwrap();
-        let backup = mihoto.backup_current_config().unwrap().unwrap();
-        assert_eq!(
-            backup.as_file().metadata().unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        fs::write(&mihoto.mihomo_target_config_path, "new config").unwrap();
-        assert!(mihoto.restore_config_backup(Some(backup)).unwrap());
-        assert_eq!(
-            fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
-            "old config"
-        );
+        let target = Path::new(&mihoto.mihomo_target_config_path);
+        let snapshot = mihoto.snapshot_path();
+        let source = dir.path().join("source.yaml");
+        fs::write(&source, "rules: []\n").unwrap();
+        for existing in [false, true] {
+            if existing {
+                fs::write(target, "port: 1234\n").unwrap();
+                fs::write(&snapshot, "port: 123\n").unwrap();
+            }
+            let staged = mihoto
+                .stage_config(Some(private_copy(&source, dir.path()).unwrap()))
+                .unwrap();
+            let mut backup = mihoto.prepare_config_install(staged).unwrap();
+            backup.install().unwrap();
+            for file in &backup.installed {
+                if let Some(file) = &file.previous {
+                    assert_eq!(
+                        file.as_file().metadata().unwrap().permissions().mode() & 0o777,
+                        0o600
+                    );
+                }
+            }
+            assert_eq!(backup.restore().unwrap(), existing);
+            if existing {
+                assert_eq!(fs::read_to_string(target).unwrap(), "port: 1234\n");
+                assert_eq!(fs::read_to_string(&snapshot).unwrap(), "port: 123\n");
+            } else {
+                assert!(!target.exists());
+                assert!(!snapshot.exists());
+            }
+        }
+    }
 
-        fs::remove_file(&mihoto.mihomo_target_config_path).unwrap();
-        let no_backup = mihoto.backup_current_config().unwrap();
-        fs::write(&mihoto.mihomo_target_config_path, "newly created").unwrap();
-        assert!(!mihoto.restore_config_backup(no_backup).unwrap());
+    #[test]
+    fn failed_effective_file_install_rolls_back_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mihoto = test_mihoto(dir.path());
+        mihoto.ensure_config_root_secure().unwrap();
+        let snapshot = mihoto.snapshot_path();
+        fs::write(&snapshot, "port: 123\n").unwrap();
+        let raw = NamedTempFile::new_in(dir.path()).unwrap();
+        fs::write(raw.path(), "rules: []\n").unwrap();
+        let staged = mihoto.stage_config(Some(raw)).unwrap();
+        // Simulate a rename failure after committing the first file.
+        write_executable(Path::new(&mihoto.mihomo_target_binary_path), "exit 0");
+        fs::remove_file(staged.effective.path()).unwrap();
+        let error = mihoto.validate_and_install_config(staged).unwrap_err();
+        assert!(error.to_string().contains("failed to install"));
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), "port: 123\n");
         assert!(!Path::new(&mihoto.mihomo_target_config_path).exists());
-        assert!(!mihoto.restore_config_backup(None).unwrap());
     }
 }
 
@@ -261,14 +354,14 @@ impl Mihoto {
 
     async fn rollback_config_after_failed_restart(
         &self,
-        backup: Option<NamedTempFile>,
+        backup: ConfigTransaction,
         systemctl_program: &Path,
         health_delay: Duration,
     ) -> Result<()> {
         let _ = Systemctl::with_program(systemctl_program)
             .stop("mihomo.service")
             .execute();
-        let had_previous_config = self.restore_config_backup(backup)?;
+        let had_previous_config = backup.restore()?;
         if !had_previous_config {
             return Ok(());
         }
@@ -288,20 +381,17 @@ impl Mihoto {
     ) -> Result<UpdateOutcome> {
         let was_active =
             Systemctl::try_is_active_with_program(systemctl_program, "mihomo.service")?;
-        // Only --all with a current core can skip an active subscription restart.
-        // A missing or invalid previous YAML must not prevent a repair.
-        let effective = || read_effective_mihomo_config(&self.mihomo_target_config_root);
-        let previous = if was_active && mode == SubscriptionUpdate::WithCurrentCore {
-            effective().ok()
-        } else {
-            None
-        };
-        let backup = self.backup_current_config()?;
-        self.update_config(client).await?;
+        let backup = self.update_config(client).await?;
         if !was_active {
             return Ok(UpdateOutcome::KeptInactive);
         }
-        if previous.is_some_and(|old| effective().is_ok_and(|new| old == new)) {
+        // The snapshot may have changed while overrides kept the effective YAML unchanged.
+        if mode == SubscriptionUpdate::WithCurrentCore
+            && !backup
+                .installed
+                .iter()
+                .any(|file| file.target == Path::new(&self.mihomo_target_config_path))
+        {
             return Ok(UpdateOutcome::ConfigUnchanged);
         }
         if let Err(restart_error) = self
@@ -337,127 +427,170 @@ impl Mihoto {
         .await
     }
 
-    pub(super) fn apply_existing_config_atomically(&self) -> Result<bool> {
-        let (staged, changed) = self.stage_existing_config()?;
-        self.validate_mihomo_config(staged.path())?;
-        let target = Path::new(&self.mihomo_target_config_path);
-        if changed {
-            self.install_staged_config(staged)?;
-        } else {
-            fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(changed)
+    pub(super) fn snapshot_path(&self) -> PathBuf {
+        Path::new(&self.mihomo_target_config_root).join(".mihoto-subscription.yaml")
     }
 
-    fn stage_existing_config(&self) -> Result<(NamedTempFile, bool)> {
-        self.ensure_config_root_secure()?;
-        let target = Path::new(&self.mihomo_target_config_path);
-        let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
-        fs::copy(target, staged.path())?;
-        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o600))?;
-        let changed = apply_mihomo_override(
-            staged.path().to_string_lossy().as_ref(),
+    fn stage_config(&self, snapshot: Option<NamedTempFile>) -> Result<StagedConfig> {
+        let cached = self.snapshot_path();
+        let source = if let Some(file) = &snapshot {
+            file.path()
+        } else {
+            let metadata = fs::symlink_metadata(&cached)?;
+            anyhow::ensure!(
+                metadata.is_file(),
+                "subscription snapshot must be a regular file"
+            );
+            check_subscription_source(&metadata, &[Path::new(&self.mihomo_target_config_path)])?;
+            fs::set_permissions(&cached, fs::Permissions::from_mode(0o600))?;
+            &cached
+        };
+        let effective = private_copy(source, Path::new(&self.mihomo_target_config_root))?;
+        // Compare against the installed YAML later, since a zero-length patch can remove old overrides.
+        apply_mihomo_override(
+            effective.path().to_string_lossy().as_ref(),
             &self.config.mihomo_config,
         )?;
-        Ok((staged, changed))
+        Ok(StagedConfig {
+            effective,
+            snapshot,
+        })
     }
 
     pub(super) async fn stage_downloaded_config(
         &self,
         client: &Client,
         candidate_version: Option<&str>,
-    ) -> Result<NamedTempFile> {
+    ) -> Result<StagedConfig> {
         self.ensure_config_root_secure()?;
-        let staged = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
-        fetch_config(client, &self.config.config_url, staged.path(), || {
-            let version = match candidate_version {
-                Some(version) => version.to_owned(),
-                None => installed_mihomo_version(&self.mihomo_target_binary_path)?
-                    .context("installed Mihomo core did not report a version")?,
-            };
-            Ok(mihomo_user_agent(Some(&version)))
-        })
+        let snapshot = NamedTempFile::new_in(&self.mihomo_target_config_root)?;
+        snapshot
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        fetch_config(
+            client,
+            &self.config.config_url,
+            snapshot.path(),
+            &[
+                Path::new(&self.mihomo_target_config_path),
+                &self.snapshot_path(),
+            ],
+            || {
+                let version = match candidate_version {
+                    Some(version) => version.to_owned(),
+                    None => installed_mihomo_version(&self.mihomo_target_binary_path)?
+                        .context("installed Mihomo core did not report a version")?,
+                };
+                Ok(mihomo_user_agent(Some(&version)))
+            },
+        )
         .await?;
-        let staged_path = staged.path().to_string_lossy();
-        try_decode_base64_file_inplace(staged_path.as_ref())?;
-        apply_mihomo_override(staged_path.as_ref(), &self.config.mihomo_config)?;
-        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o600))?;
-        Ok(staged)
+        try_decode_base64_file_inplace(snapshot.path().to_string_lossy().as_ref())?;
+        self.stage_config(Some(snapshot))
     }
 
-    async fn download_and_install_config(&self, client: &Client) -> Result<()> {
-        let staged = self.stage_downloaded_config(client, None).await?;
-        self.validate_mihomo_config(staged.path())?;
-        self.install_staged_config(staged)
+    fn validate_and_install_config(&self, staged: StagedConfig) -> Result<ConfigTransaction> {
+        self.validate_mihomo_config(staged.effective.path())?;
+        let mut transaction = self.prepare_config_install(staged)?;
+        if let Err(error) = transaction.install() {
+            return match transaction.restore() {
+                Ok(_) => Err(error),
+                Err(recovery) => Err(anyhow!("{error:#}; config rollback failed: {recovery:#}")),
+            };
+        }
+        Ok(transaction)
     }
 
-    pub(super) fn install_staged_config(&self, staged: NamedTempFile) -> Result<()> {
-        staged.as_file().sync_all()?;
-        staged
-            .persist(&self.mihomo_target_config_path)
-            .map_err(|error| error.error)?;
-        Ok(())
+    pub(super) fn prepare_config_install(&self, staged: StagedConfig) -> Result<ConfigTransaction> {
+        let target = Path::new(&self.mihomo_target_config_path);
+        let mut transaction = ConfigTransaction {
+            had_previous_config: target.try_exists()?,
+            pending: Vec::new(),
+            installed: Vec::new(),
+        };
+        // A changed upstream value may be hidden by an override today and
+        // become visible on a later apply. Always commit a fresh snapshot.
+        if let Some(snapshot) = staged.snapshot {
+            transaction.prepare(snapshot, &self.snapshot_path())?;
+        }
+        if transaction.had_previous_config && same_config(target, staged.effective.path())? {
+            fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
+        } else {
+            transaction.prepare(staged.effective, target)?;
+        }
+        Ok(transaction)
     }
 
-    /// Fetch subscription YAML from HTTP(S) or a local file and apply TOML overrides.
-    /// If the config file already exists and `force` is false, only re-applies overrides.
+    /// Init can fetch a missing subscription, including on legacy installations.
     pub async fn ensure_remote_config(
         &self,
         client: &Client,
         force: bool,
         staged_binary: Option<&mut StagedBinary>,
-    ) -> Result<StageStatus> {
-        let config_path = Path::new(&self.mihomo_target_config_path);
+    ) -> Result<(StageStatus, Option<ConfigTransaction>)> {
+        let staged = if !force && self.snapshot_path().try_exists()? {
+            self.ensure_config_root_secure()?;
+            self.stage_config(None)?
+        } else {
+            let version = staged_binary.as_ref().map(|binary| binary.version.as_str());
+            self.stage_downloaded_config(client, version).await?
+        };
         if let Some(binary) = staged_binary {
             // The candidate validates this YAML at install time, after the GeoData step.
-            let staged = if !force && config_path.exists() {
-                self.stage_existing_config()?.0
-            } else {
-                self.stage_downloaded_config(client, Some(&binary.version))
-                    .await?
-            };
             binary.config = Some(staged);
-            return Ok(StageStatus::Installed);
+            return Ok((StageStatus::Installed, None));
         }
-        if !force && config_path.exists() {
-            // Re-apply TOML overrides onto the cached YAML so user changes take effect.
-            let changed = self.apply_existing_config_atomically()?;
-            return if changed {
-                Ok(StageStatus::Installed)
-            } else {
-                Ok(StageStatus::Skipped("config already current".to_string()))
-            };
+        let backup = self.validate_and_install_config(staged)?;
+        if backup.installed.is_empty() {
+            Ok((
+                StageStatus::Skipped("config already current".to_string()),
+                None,
+            ))
+        } else {
+            Ok((StageStatus::Installed, Some(backup)))
         }
-
-        self.download_and_install_config(client).await?;
-        Ok(StageStatus::Installed)
     }
 
-    pub async fn update_config(&self, client: &Client) -> Result<StageStatus> {
-        self.download_and_install_config(client).await?;
+    pub(super) async fn update_config(&self, client: &Client) -> Result<ConfigTransaction> {
+        let staged = self.stage_downloaded_config(client, None).await?;
+        let backup = self.validate_and_install_config(staged)?;
         println!(
             "{} Updated and applied config overrides",
             DETAIL_PREFIX.cyan()
         );
-        Ok(StageStatus::Installed)
+        Ok(backup)
     }
 
-    pub async fn apply(&self) -> Result<()> {
-        self.apply_with_program(Path::new("systemctl"), SERVICE_HEALTH_DELAY)
-            .await
+    pub async fn apply(&self, manager_config_path: &str) -> Result<()> {
+        self.apply_with_program(
+            manager_config_path,
+            Path::new("systemctl"),
+            SERVICE_HEALTH_DELAY,
+        )
+        .await
     }
 
     pub(super) async fn apply_with_program(
         &self,
+        manager_config_path: &str,
         systemctl_program: &Path,
         health_delay: Duration,
     ) -> Result<()> {
-        let backup = self.backup_current_config()?;
-
-        let message = if self.apply_existing_config_atomically()? {
-            "Applied mihomo config overrides"
-        } else {
+        if !self.snapshot_path().try_exists()? {
+            let command = if manager_config_path == "/etc/mihoto.toml" {
+                "mihoto update --config".to_string()
+            } else {
+                let path = manager_config_path.replace('\'', "'\\''");
+                format!("mihoto --config '{path}' update --config")
+            };
+            anyhow::bail!("missing unmerged subscription snapshot; run `{command}` first");
+        }
+        self.ensure_config_root_secure()?;
+        let backup = self.validate_and_install_config(self.stage_config(None)?)?;
+        let message = if backup.installed.is_empty() {
             "Mihomo configuration unchanged"
+        } else {
+            "Applied mihomo config overrides"
         };
         println!("{} {message}", self.prefix.green().bold());
 

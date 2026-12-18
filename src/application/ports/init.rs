@@ -13,6 +13,7 @@ pub(crate) enum BinaryPlan<H> {
 pub(crate) trait InitOperations {
     type BinaryHandle;
     type InstallBackup;
+    type ConfigBackup;
 
     fn prepare_binary(
         &self,
@@ -31,7 +32,8 @@ pub(crate) trait InitOperations {
         &self,
         force: bool,
         binary: Option<&mut Self::BinaryHandle>,
-    ) -> impl Future<Output = Result<StageStatus>>;
+    ) -> impl Future<Output = Result<(StageStatus, Option<Self::ConfigBackup>)>>;
+    fn rollback_config_install(&self, backup: Self::ConfigBackup) -> Result<()>;
     fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
     fn ensure_ui(&self, force: bool) -> impl Future<Output = Result<StageStatus>>;
     fn validate_installed_config(&self) -> Result<StageStatus>;

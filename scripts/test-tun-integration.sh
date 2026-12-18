@@ -63,7 +63,7 @@ install -m 0755 "$mihoto_source" /usr/local/bin/mihoto
 install -m 0755 "$mihomo_source" /usr/local/bin/mihomo
 install -d -m 0750 /etc/mihomo/ui
 printf '%s\n' \
-	'config_url = "http://127.0.0.1:9/not-used"' \
+	'config_url = "file:///etc/mihomo/source.yaml"' \
 	'auto_update_interval = 0' \
 	'' \
 	'[mihomo_config]' \
@@ -93,12 +93,14 @@ printf '%s\n' \
 	'proxy-groups: []' \
 	'rules:' \
 	'  - MATCH,DIRECT' \
-	> /etc/mihomo/config.yaml
-chmod 0600 /etc/mihomo/config.yaml
+	> /etc/mihomo/source.yaml
+chmod 0600 /etc/mihomo/source.yaml
 : > /etc/mihomo/country.mmdb
 : > /etc/mihomo/ui/index.html
 
 /usr/local/bin/mihoto init --yes
+cmp /etc/mihomo/source.yaml /etc/mihomo/.mihoto-subscription.yaml
+[ "$(stat -c %a /etc/mihomo/.mihoto-subscription.yaml)" = 600 ]
 systemctl is-active --quiet mihomo.service || {
 	journalctl -u mihomo.service --no-pager -n 100 >&2
 	exit 1

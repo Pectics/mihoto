@@ -58,8 +58,10 @@ printf '%s\n' \
 	> /usr/local/bin/mihomo
 chmod 0755 /usr/local/bin/mihomo
 printf '%s\n' \
-	'config_url = "file:///etc/mihomo/subscription.yaml"' \
+	'config_url = "file:///etc/mihomo/source.yaml"' \
 	'auto_update_interval = 1' \
+	'[mihomo_config]' \
+	'mixed_port = 17890' \
 	> /etc/mihoto.toml
 chmod 0600 /etc/mihoto.toml
 printf '%s\n' \
@@ -67,13 +69,14 @@ printf '%s\n' \
 	'  enable: false' \
 	'rules:' \
 	'  - MATCH,DIRECT' \
-	> /etc/mihomo/config.yaml
-chmod 0600 /etc/mihomo/config.yaml
-cp /etc/mihomo/config.yaml /etc/mihomo/subscription.yaml
+	> /etc/mihomo/source.yaml
+chmod 0600 /etc/mihomo/source.yaml
 : > /etc/mihomo/country.mmdb
 : > /etc/mihomo/ui/index.html
 
 /usr/local/bin/mihoto init --yes
+cmp /etc/mihomo/source.yaml /etc/mihomo/.mihoto-subscription.yaml
+[ "$(stat -c %a /etc/mihomo/.mihoto-subscription.yaml)" = 600 ]
 systemctl is-active --quiet mihomo.service
 systemctl is-enabled --quiet mihomo.service
 systemctl is-active --quiet mihoto-update.timer
@@ -87,6 +90,7 @@ systemctl show mihomo.service -p CapabilityBoundingSet --value |
 	grep -Fq CAP_NET_RAW
 grep -Fq 'WantedBy=multi-user.target' /etc/systemd/system/mihomo.service
 grep -Fq 'tun:' /etc/mihomo/config.yaml
+grep -Fxq 'mixed-port: 17890' /etc/mihomo/config.yaml
 [ "$(stat -c %a /etc/mihoto.toml)" = 600 ]
 [ "$(stat -c %a /etc/mihomo)" = 750 ]
 [ "$(stat -c %a /etc/mihomo/config.yaml)" = 600 ]
@@ -95,19 +99,22 @@ grep -Fq 'tun:' /etc/mihomo/config.yaml
 [ "$(stat -c %a /etc/systemd/system/mihoto-update.timer)" = 644 ]
 
 /usr/local/bin/mihoto timer status
+sed -i '/^mixed_port = 17890$/d' /etc/mihoto.toml
+/usr/local/bin/mihoto apply
+cmp /etc/mihomo/source.yaml /etc/mihomo/config.yaml
 # Drive the timer's oneshot directly so the test never waits for a scheduled run.
 systemctl stop mihoto-update.timer
 starts=$(wc -l < /etc/mihomo/starts)
 systemctl start mihoto-update.service
 systemctl is-active --quiet mihomo.service
 [ "$(wc -l < /etc/mihomo/starts)" -eq "$((starts + 1))" ]
-printf 'mixed-port: 7891\n' > /etc/mihomo/subscription.yaml
+printf 'mixed-port: 7891\n' > /etc/mihomo/source.yaml
 /usr/local/bin/mihoto update --config
 grep -Fq 'mixed-port: 7891' /etc/mihomo/config.yaml
 [ "$(wc -l < /etc/mihomo/starts)" -eq "$((starts + 2))" ]
 
 /usr/local/bin/mihoto stop
-printf 'mixed-port: 7892\n' > /etc/mihomo/subscription.yaml
+printf 'mixed-port: 7892\n' > /etc/mihomo/source.yaml
 systemctl start mihoto-update.service
 grep -Fq 'mixed-port: 7892' /etc/mihomo/config.yaml
 [ "$(systemctl show mihomo.service -p ActiveState --value)" = inactive ]
@@ -119,6 +126,7 @@ systemctl is-enabled --quiet mihomo.service
 /usr/local/bin/mihoto restart
 systemctl is-active --quiet mihomo.service
 /usr/local/bin/mihoto apply
+cmp /etc/mihomo/source.yaml /etc/mihomo/config.yaml
 /usr/local/bin/mihoto uninstall
 [ ! -e /etc/systemd/system/mihomo.service ]
 [ ! -e /etc/systemd/system/mihoto-update.service ]
