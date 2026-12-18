@@ -622,6 +622,68 @@ async fn refresh_tracks_masked_upstream_changes_without_replacing_effective_yaml
 }
 
 #[tokio::test]
+async fn invalid_controller_stops_init_apply_and_update_before_install_or_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.yaml");
+    fs::write(&source, "external-controller: 0.0.0.0:9090\n").unwrap();
+    let target = dir.path().join("config.yaml");
+    let original = "external-controller: 127.0.0.1:9090\n";
+    fs::write(&target, original).unwrap();
+    let mut config = Config {
+        config_url: reqwest::Url::from_file_path(source).unwrap().into(),
+        mihomo_binary_path: fake_mihomo(dir.path(), 0).display().to_string(),
+        mihomo_config_root: dir.path().display().to_string(),
+        ..Config::default()
+    };
+    config.mihomo_config.external_controller = Some("if://vpn0:0".into());
+    let mihoto = Mihoto::from_config(config);
+    fs::write(mihoto.snapshot_path(), original).unwrap();
+    let systemctl = fake_systemctl(dir.path(), 0);
+    let client = Client::new();
+
+    for error in [
+        mihoto
+            .ensure_remote_config(&client, false, None)
+            .await
+            .unwrap_err(),
+        mihoto
+            .ensure_remote_config(&client, true, None)
+            .await
+            .unwrap_err(),
+        mihoto
+            .apply_with_program("/etc/mihoto.toml", &systemctl, Duration::ZERO)
+            .await
+            .unwrap_err(),
+        mihoto
+            .update_subscription_with_program(
+                &client,
+                SubscriptionUpdate::Standalone,
+                &systemctl,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            error
+                .to_string()
+                .contains("mihomo_config.external_controller"),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read_to_string(target).unwrap(), original);
+    assert!(!dir.path().join("mihomo.log").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("systemctl.log")).unwrap(),
+        "is-active --quiet mihomo.service\n"
+    );
+    assert_eq!(
+        fs::read_to_string(mihoto.snapshot_path()).unwrap(),
+        original
+    );
+}
+
+#[tokio::test]
 async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.yaml");

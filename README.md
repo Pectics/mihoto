@@ -128,6 +128,8 @@ gh attestation verify mihoto-v0.1.3-x86_64-unknown-linux-gnu.tar.gz --repo Pecti
 
    Open `http://127.0.0.1:9090/ui/` in a browser and authenticate with your `secret`.
 
+   To listen on a VPN interface, set `external_controller = "if://tailscale0:9090"` and keep a strong `secret`. Mihoto uses the interface's current IPv4 address when generating the configuration. Run `sudo mihoto apply` after an address change. See [binding the controller to an interface](./docs/configuration.md#binding-the-controller-to-an-interface).
+
 ## Configuration
 
 `mihoto` reads `/etc/mihoto.toml` by default (override with `-c, --config <ABSOLUTE_PATH>`). Top-level keys configure `mihoto` itself, while `[mihomo_config]` defines sparse local overrides merged into `/etc/mihomo/config.yaml`:
