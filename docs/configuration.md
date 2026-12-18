@@ -82,7 +82,7 @@ Use `update --config` or `update --all` to pick up a changed subscription or `co
 
 | TOML Key | Type | Notes |
 | :--- | :--- | :--- |
-| `external_controller` | `string` | Listen address such as `"127.0.0.1:9090"`. |
+| `external_controller` | `string` | Listen address such as `"127.0.0.1:9090"` or an [interface reference](#binding-the-controller-to-an-interface) such as `"if://tailscale0:9090"`. |
 | `external_controller_routing_mark` | `i32` | Outbound mark for controller responses. |
 | `external_controller_pipe`, `external_controller_unix`, `external_controller_tls` | `string` | Named pipe, Unix socket, or HTTPS controller listener. |
 | `external_controller_cors.allow_origins` | `array<string>` | Allowed CORS origins. |
@@ -90,6 +90,22 @@ Use `update --config` or `update --all` to pick up a changed subscription or `co
 | `external_ui` | `string` | Relative paths resolve under `mihomo_config_root` (for example, `"ui"` -> `/etc/mihomo/ui`); absolute paths are used as-is. Required for `mihoto` to install or update dashboard assets. |
 | `external_ui_url`, `external_ui_name`, `external_doh_server` | `string` | Passed through to Mihomo's `external-ui-url`, `external-ui-name`, and `external-doh-server`. |
 | `secret` | `string` | Bearer password for `external-controller` and the web dashboard. |
+
+#### Binding the controller to an interface
+
+Use `if://<interface>:<port>` in your local TOML to follow an interface's IPv4 address. The port must be a decimal number from 1 to 65535.
+
+```toml
+[mihomo_config]
+external_controller = "if://tailscale0:9090"
+secret = "replace-with-a-strong-secret"
+```
+
+For example, if `tailscale0` has IPv4 address `100.64.0.7`, Mihoto writes `external-controller: 100.64.0.7:9090` to `config.yaml` and keeps the interface name in TOML. It queries Linux directly each time `init`, `apply`, `update --config` (the default update), or `update --all` generates the YAML. No VPN client command is required. After an address change, run `sudo mihoto apply` to refresh the listener. A service restart alone reuses the existing YAML.
+
+The interface must be up and have exactly one distinct usable IPv4 address. IPv6, unspecified, multicast, and limited broadcast addresses are ignored. If the reference is malformed, the interface is missing, or address selection fails, Mihoto stops before replacing the active YAML or restarting the service. It never falls back to a wildcard address. For interfaces with multiple IPv4 addresses, set an explicit `IP:port`.
+
+Only `[mihomo_config].external_controller` recognizes the literal `if://` prefix. Ordinary hostnames such as `tailscale0:9090`, explicit addresses, and values from subscription YAML retain their usual behavior.
 
 ### GeoData Settings and `[mihomo_config.geox_url]`
 

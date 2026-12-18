@@ -12,6 +12,7 @@ blocked() {
 [ "$(ps -p 1 -o comm= | tr -d ' ')" = systemd ] || blocked "systemd must be PID 1"
 [ -c /dev/net/tun ] || blocked "/dev/net/tun is unavailable"
 command -v ip >/dev/null || blocked "ip is unavailable"
+command -v ss >/dev/null || blocked "ss is unavailable"
 command -v curl >/dev/null || blocked "curl is unavailable"
 command -v nft >/dev/null || blocked "nft is unavailable"
 command -v jq >/dev/null || blocked "jq is unavailable"
@@ -75,7 +76,7 @@ printf '%s\n' \
 	'mode = "direct"' \
 	'log_level = "info"' \
 	'ipv6 = false' \
-	'external_controller = "127.0.0.1:19090"' \
+	'external_controller = "if://lo:19090"' \
 	'external_ui = "ui"' \
 	'' \
 	'[mihomo_config.tun]' \
@@ -125,6 +126,13 @@ systemctl show mihomo.service -p CapabilityBoundingSet --value |
 	tr '[:lower:]' '[:upper:]' |
 	grep -Fq CAP_NET_RAW
 check_stack() {
+	grep -Fxq 'external_controller = "if://lo:19090"' /etc/mihoto.toml
+	# A successful HTTP request alone would also accept a wildcard listener.
+	listener=$(ss -H -ltn 'sport = :19090' | awk '{print $4}')
+	[ "$listener" = 127.0.0.1:19090 ] || {
+		echo "Unexpected controller listener: $listener" >&2
+		exit 1
+	}
 	curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:19090/configs |
 		jq -e --arg stack "$stack" '
 			.tun | select(.enable and .device == "mihoto-tun0" and (.stack | ascii_downcase) == $stack)

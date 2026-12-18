@@ -1,3 +1,5 @@
+mod controller;
+
 use crate::domain::config::{validate_config, Config};
 use crate::domain::mihomo_config::{merge_mihomo_override, MihomoConfig};
 use crate::infrastructure::filesystem::create_parent_dir;
@@ -116,7 +118,8 @@ pub fn parse_config(path: &str) -> Result<Config> {
 /// Apply the configured overrides to a YAML file, rewriting it only when values change.
 pub fn apply_mihomo_override(path: &str, override_config: &MihomoConfig) -> Result<bool> {
     let raw = fs::read_to_string(path)?;
-    let Some(serialized) = merge_mihomo_override(&raw, override_config)? else {
+    let overrides = controller::resolve(override_config, nix::ifaddrs::getifaddrs)?;
+    let Some(serialized) = merge_mihomo_override(&raw, &overrides)? else {
         return Ok(false);
     };
     fs::write(path, serialized)?;
@@ -236,6 +239,19 @@ mod tests {
         fs::write(&path, subscription).unwrap();
         assert!(!apply_mihomo_override(path.to_str().unwrap(), &MihomoConfig::default()).unwrap());
         assert_eq!(fs::read_to_string(path).unwrap(), subscription);
+    }
+
+    #[test]
+    fn interface_syntax_is_local_to_the_toml_controller_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let subscription = "external-controller: if://missing:0\nrules: []\n";
+        fs::write(&path, subscription).unwrap();
+        let overrides = toml::from_str("external_controller_tls = 'if://missing:0'").unwrap();
+        apply_mihomo_override(path.to_str().unwrap(), &overrides).unwrap();
+        let effective = read_effective_mihomo_config(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(effective["external-controller"], "if://missing:0");
+        assert_eq!(effective["external-controller-tls"], "if://missing:0");
     }
 
     #[test]
