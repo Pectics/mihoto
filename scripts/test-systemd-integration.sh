@@ -52,12 +52,13 @@ printf '%s\n' \
 	'#!/bin/sh' \
 	'if [ "${1:-}" = "-v" ]; then echo "Mihomo Meta test-v1"; exit 0; fi' \
 	'if [ "${1:-}" = "-t" ]; then exit 0; fi' \
+	'echo started >> /etc/mihomo/starts' \
 	'trap "exit 0" INT TERM' \
 	'while :; do sleep 30 & wait $!; done' \
 	> /usr/local/bin/mihomo
 chmod 0755 /usr/local/bin/mihomo
 printf '%s\n' \
-	'config_url = "http://127.0.0.1:9/not-used"' \
+	'config_url = "file:///etc/mihomo/subscription.yaml"' \
 	'auto_update_interval = 1' \
 	> /etc/mihoto.toml
 chmod 0600 /etc/mihoto.toml
@@ -68,6 +69,7 @@ printf '%s\n' \
 	'  - MATCH,DIRECT' \
 	> /etc/mihomo/config.yaml
 chmod 0600 /etc/mihomo/config.yaml
+cp /etc/mihomo/config.yaml /etc/mihomo/subscription.yaml
 : > /etc/mihomo/country.mmdb
 : > /etc/mihomo/ui/index.html
 
@@ -92,8 +94,30 @@ grep -Fq 'tun:' /etc/mihomo/config.yaml
 [ "$(stat -c %a /etc/systemd/system/mihoto-update.service)" = 644 ]
 [ "$(stat -c %a /etc/systemd/system/mihoto-update.timer)" = 644 ]
 
-/usr/local/bin/mihoto restart
 /usr/local/bin/mihoto timer status
+# Drive the timer's oneshot directly so the test never waits for a scheduled run.
+systemctl stop mihoto-update.timer
+starts=$(wc -l < /etc/mihomo/starts)
+systemctl start mihoto-update.service
+systemctl is-active --quiet mihomo.service
+[ "$(wc -l < /etc/mihomo/starts)" -eq "$((starts + 1))" ]
+printf 'mixed-port: 7891\n' > /etc/mihomo/subscription.yaml
+/usr/local/bin/mihoto update --config
+grep -Fq 'mixed-port: 7891' /etc/mihomo/config.yaml
+[ "$(wc -l < /etc/mihomo/starts)" -eq "$((starts + 2))" ]
+
+/usr/local/bin/mihoto stop
+printf 'mixed-port: 7892\n' > /etc/mihomo/subscription.yaml
+systemctl start mihoto-update.service
+grep -Fq 'mixed-port: 7892' /etc/mihomo/config.yaml
+[ "$(systemctl show mihomo.service -p ActiveState --value)" = inactive ]
+/usr/local/bin/mihoto update
+[ "$(systemctl show mihomo.service -p ActiveState --value)" = inactive ]
+[ "$(wc -l < /etc/mihomo/starts)" -eq "$((starts + 2))" ]
+systemctl is-enabled --quiet mihomo.service
+
+/usr/local/bin/mihoto restart
+systemctl is-active --quiet mihomo.service
 /usr/local/bin/mihoto apply
 /usr/local/bin/mihoto uninstall
 [ ! -e /etc/systemd/system/mihomo.service ]

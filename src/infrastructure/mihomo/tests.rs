@@ -1,4 +1,6 @@
+use super::config::SubscriptionUpdate;
 use super::*;
+use crate::application::ports::UpdateOutcome;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -45,7 +47,7 @@ fn fake_unhealthy_then_recovered_systemctl(dir: &Path) -> PathBuf {
     fs::write(
 			&program,
 			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = show ]; then printf '0\\n'; exit 0; fi\nif [ \"$1\" = is-active ]; then\n  count=$(cat '{}' 2>/dev/null || printf '0')\n  count=$((count + 1))\n  printf '%s' \"$count\" > '{}'\n  [ \"$count\" -gt 1 ]\n  exit\nfi\nexit 0\n",
+				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = show ]; then printf '0\\n'; exit 0; fi\nif [ \"$1\" = is-active ]; then\n  count=$(cat '{}' 2>/dev/null || printf '0')\n  count=$((count + 1))\n  printf '%s' \"$count\" > '{}'\n  if [ \"$count\" = 2 ]; then exit 3; fi\nfi\nexit 0\n",
 				log.display(),
 				state.display(),
 				state.display()
@@ -187,8 +189,9 @@ async fn unhealthy_restart_restores_previous_config() {
     let mihoto = Mihoto::from_config(config);
 
     assert!(mihoto
-        .update_config_and_restart_with_program(
+        .update_subscription_with_program(
             &Client::new(),
+            SubscriptionUpdate::Standalone,
             &systemctl,
             std::time::Duration::ZERO,
         )
@@ -231,14 +234,15 @@ async fn update_sends_mihomo_user_agent_and_commits_config_on_healthy_restart() 
 
     assert!(matches!(
         mihoto
-            .update_config_and_restart_with_program(
+            .update_subscription_with_program(
                 &Client::new(),
+                SubscriptionUpdate::Standalone,
                 &systemctl,
                 std::time::Duration::ZERO,
             )
             .await
             .unwrap(),
-        StageStatus::Installed
+        UpdateOutcome::Restarted
     ));
     assert_ne!(fs::read_to_string(config_path).unwrap(), original);
     let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
@@ -274,8 +278,9 @@ async fn restart_counter_growth_rolls_back_even_while_service_is_active() {
     let mihoto = Mihoto::from_config(config);
 
     assert!(mihoto
-        .update_config_and_restart_with_program(
+        .update_subscription_with_program(
             &Client::new(),
+            SubscriptionUpdate::Standalone,
             &systemctl,
             std::time::Duration::ZERO,
         )
@@ -287,31 +292,89 @@ async fn restart_counter_growth_rolls_back_even_while_service_is_active() {
 }
 
 #[tokio::test]
-async fn unchanged_subscription_still_restarts_mihomo() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_yaml = "rules: []\n";
-    let source = dir.path().join("subscription.yaml");
-    fs::write(&source, config_yaml).unwrap();
-    fs::write(dir.path().join("config.yaml"), config_yaml).unwrap();
-    let binary = fake_mihomo(dir.path(), 0);
-    let systemctl = fake_systemctl(dir.path(), 0);
-    let mihoto = Mihoto::from_config(Config {
-        config_url: reqwest::Url::from_file_path(source).unwrap().into(),
-        mihomo_binary_path: binary.display().to_string(),
-        mihomo_config_root: dir.path().display().to_string(),
-        ..Config::default()
-    });
+async fn standalone_subscription_restart_depends_only_on_prior_activity() {
+    for active in [false, true] {
+        for changed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("subscription.yaml");
+            let target = dir.path().join("config.yaml");
+            let original = "rules: []\n";
+            let updated = if changed {
+                "mixed-port: 7890\n"
+            } else {
+                original
+            };
+            fs::write(&source, updated).unwrap();
+            fs::write(&target, original).unwrap();
+            let systemctl = fake_systemctl(dir.path(), if active { 0 } else { 3 });
+            let mihoto = Mihoto::from_config(Config {
+                config_url: reqwest::Url::from_file_path(source).unwrap().into(),
+                mihomo_binary_path: fake_mihomo(dir.path(), 0).display().to_string(),
+                mihomo_config_root: dir.path().display().to_string(),
+                ..Config::default()
+            });
 
-    mihoto
-        .update_config_and_restart_with_program(&Client::new(), &systemctl, Duration::ZERO)
-        .await
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(dir.path().join("config.yaml")).unwrap(),
-        config_yaml
-    );
-    let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
-    assert_eq!(calls.matches("restart mihomo.service").count(), 1);
+            let outcome = mihoto
+                .update_subscription_with_program(
+                    &Client::new(),
+                    SubscriptionUpdate::Standalone,
+                    &systemctl,
+                    Duration::ZERO,
+                )
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(target).unwrap(), updated);
+            assert!(fs::read_to_string(dir.path().join("mihomo.log"))
+                .unwrap()
+                .contains("-t -d"));
+            let calls = fs::read_to_string(dir.path().join("systemctl.log")).unwrap();
+            if active {
+                assert_eq!(outcome, UpdateOutcome::Restarted);
+                assert_eq!(calls.matches("restart mihomo.service").count(), 1);
+                assert_eq!(calls.matches("NRestarts").count(), 2);
+            } else {
+                assert_eq!(outcome, UpdateOutcome::KeptInactive);
+                assert_eq!(calls, "is-active --quiet mihomo.service\n");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn subscription_errors_do_not_replace_config_or_start_an_inactive_service() {
+    for (status, validation_exit, reason) in [(1, 0, "is-active"), (3, 1, "rejected staged config")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("subscription.yaml");
+        let target = dir.path().join("config.yaml");
+        fs::write(&source, "mixed-port: 7890\n").unwrap();
+        fs::write(&target, "rules: []\n").unwrap();
+        let systemctl = fake_systemctl(dir.path(), status);
+        let mihoto = Mihoto::from_config(Config {
+            config_url: reqwest::Url::from_file_path(source).unwrap().into(),
+            mihomo_binary_path: fake_mihomo(dir.path(), validation_exit)
+                .display()
+                .to_string(),
+            mihomo_config_root: dir.path().display().to_string(),
+            ..Config::default()
+        });
+
+        let error = mihoto
+            .update_subscription_with_program(
+                &Client::new(),
+                SubscriptionUpdate::Standalone,
+                &systemctl,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        assert_eq!(fs::read_to_string(target).unwrap(), "rules: []\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("systemctl.log")).unwrap(),
+            "is-active --quiet mihomo.service\n"
+        );
+    }
 }
 
 #[tokio::test]
@@ -400,7 +463,12 @@ async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
     let encoded = STANDARD.encode(updated);
     fs::write(&source, &encoded).unwrap();
     mihoto
-        .update_config_and_restart_with_program(&client, &systemctl, std::time::Duration::ZERO)
+        .update_subscription_with_program(
+            &client,
+            SubscriptionUpdate::Standalone,
+            &systemctl,
+            std::time::Duration::ZERO,
+        )
         .await
         .unwrap();
     let working = effective();

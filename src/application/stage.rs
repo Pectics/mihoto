@@ -85,12 +85,6 @@ impl<E: StageEvents> StageReport<E> {
             .iter()
             .any(|entry| entry.name == name && matches!(entry.status, StageStatus::Failed(_)))
     }
-
-    pub(crate) fn has_installed(&self, name: &'static str) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.name == name && matches!(entry.status, StageStatus::Installed))
-    }
 }
 
 #[cfg(test)]
@@ -143,8 +137,6 @@ mod tests {
             .await;
         report.record("skipped", StageStatus::Skipped("not needed".to_string()));
 
-        assert!(report.has_installed("installed"));
-        assert!(!report.has_installed("skipped"));
         assert!(report.has_failures());
         assert!(report.stage_failed("failed"));
         assert!(!report.stage_failed("missing"));

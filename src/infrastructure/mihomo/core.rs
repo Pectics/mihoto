@@ -1,4 +1,4 @@
-use crate::application::ports::BinaryPlan;
+use crate::application::ports::{BinaryPlan, UpdateOutcome};
 use crate::infrastructure::download::{download_file, mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::{create_parent_dir, extract_gzip};
 use crate::infrastructure::mihomo_release as resolve_mihomo_bin;
@@ -16,9 +16,16 @@ use reqwest::Client;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use super::{
-    CoreInstallBackup, Mihoto, ServiceBackup, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY,
-};
+use super::config::SubscriptionUpdate;
+#[cfg(test)]
+use super::StageStatus;
+use super::{CoreInstallBackup, Mihoto, ServiceBackup, StagedBinary, SERVICE_HEALTH_DELAY};
+
+#[derive(PartialEq, Eq)]
+enum InstallMode {
+    Init,
+    Update,
+}
 
 impl Mihoto {
     pub(crate) fn download_client(&self) -> Result<Client> {
@@ -66,7 +73,7 @@ impl Mihoto {
             binary,
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
-            false,
+            InstallMode::Init,
         )
         .await
     }
@@ -128,7 +135,7 @@ impl Mihoto {
         binary: StagedBinary,
         systemctl_program: &Path,
         health_delay: Duration,
-        activate: bool,
+        mode: InstallMode,
     ) -> Result<CoreInstallBackup> {
         let StagedBinary {
             path: staged,
@@ -140,21 +147,26 @@ impl Mihoto {
             .as_ref()
             .map(|config| config.path())
             .unwrap_or_else(|| Path::new(&self.mihomo_target_config_path));
-        if config.is_some() || activate || config_path.try_exists()? {
+        if config.is_some() || mode == InstallMode::Update || config_path.try_exists()? {
             self.validate_config_with_binary(&staged, config_path)?;
         }
 
-        let was_active = Systemctl::is_active_with_program(systemctl_program, "mihomo.service");
-        let service = if activate {
-            None
-        } else {
-            Some(ServiceBackup {
-                unit: backup_file(Path::new(&self.mihomo_target_service_path))?,
-                was_enabled: Systemctl::is_enabled_with_program(
-                    systemctl_program,
-                    "mihomo.service",
-                ),
-            })
+        let (was_active, service) = match mode {
+            // A fresh init may have no unit yet. Updates require a known service state.
+            InstallMode::Init => (
+                Systemctl::is_active_with_program(systemctl_program, "mihomo.service"),
+                Some(ServiceBackup {
+                    unit: backup_file(Path::new(&self.mihomo_target_service_path))?,
+                    was_enabled: Systemctl::is_enabled_with_program(
+                        systemctl_program,
+                        "mihomo.service",
+                    ),
+                }),
+            ),
+            InstallMode::Update => (
+                Systemctl::try_is_active_with_program(systemctl_program, "mihomo.service")?,
+                None,
+            ),
         };
         let mut backup = CoreInstallBackup {
             binary: backup_file(target)?,
@@ -167,7 +179,7 @@ impl Mihoto {
         };
 
         let outcome: Result<()> = async {
-            if was_active || activate {
+            if was_active {
                 Systemctl::with_program(systemctl_program)
                     .stop("mihomo.service")
                     .execute()?;
@@ -176,7 +188,7 @@ impl Mihoto {
             if let Some(config) = config {
                 self.install_staged_config(config)?;
             }
-            if activate {
+            if mode == InstallMode::Update && was_active {
                 self.restart_and_verify_with_program(systemctl_program, health_delay)
                     .await?;
             }
@@ -205,9 +217,15 @@ impl Mihoto {
         systemctl_program: &Path,
         health_delay: Duration,
     ) -> Result<()> {
-        let stopped = Systemctl::with_program(systemctl_program)
-            .stop("mihomo.service")
-            .execute();
+        // Only init may have started a previously inactive unit during service setup.
+        let stop_error = if backup.was_active || backup.service.is_some() {
+            Systemctl::with_program(systemctl_program)
+                .stop("mihomo.service")
+                .execute()
+                .err()
+        } else {
+            None
+        };
         let mut errors = Vec::new();
         let binary = restore_file(
             backup.binary,
@@ -239,7 +257,7 @@ impl Mihoto {
             {
                 errors.push(format!("failed to restart mihomo.service: {error:#}"));
             }
-        } else if let Err(error) = stopped {
+        } else if let Some(error) = stop_error {
             errors.push(format!("failed to stop mihomo.service: {error:#}"));
         }
         anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
@@ -313,56 +331,67 @@ impl Mihoto {
         &self,
         client: &Client,
         arch_override: Option<&str>,
-    ) -> Result<StageStatus> {
-        match self.prepare_core_update(client, arch_override).await? {
-            BinaryPlan::Skip(reason) => Ok(StageStatus::Skipped(reason)),
-            BinaryPlan::Install(binary) => {
-                self.install_binary_with_program(
-                    binary,
-                    Path::new("systemctl"),
-                    SERVICE_HEALTH_DELAY,
-                    true,
-                )
-                .await?;
-                Ok(StageStatus::Installed)
-            }
-        }
+    ) -> Result<UpdateOutcome> {
+        let plan = self.prepare_core_update(client, arch_override).await?;
+        self.apply_core_update(plan, None, Path::new("systemctl"), SERVICE_HEALTH_DELAY)
+            .await
     }
 
     pub async fn update_core_and_config(
         &self,
         client: &Client,
         arch_override: Option<&str>,
-    ) -> Result<StageStatus> {
-        self.update_core_and_config_with_program(
-            client,
-            arch_override,
+    ) -> Result<UpdateOutcome> {
+        let plan = self.prepare_core_update(client, arch_override).await?;
+        self.apply_core_update(
+            plan,
+            Some(client),
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
         )
         .await
     }
 
-    async fn update_core_and_config_with_program(
+    async fn apply_core_update(
         &self,
-        client: &Client,
-        arch_override: Option<&str>,
+        plan: BinaryPlan<StagedBinary>,
+        subscription_client: Option<&Client>,
         systemctl_program: &Path,
         health_delay: Duration,
-    ) -> Result<StageStatus> {
-        match self.prepare_core_update(client, arch_override).await? {
-            BinaryPlan::Skip(_) => {
-                self.update_config_and_restart_with_program(client, systemctl_program, health_delay)
+    ) -> Result<UpdateOutcome> {
+        match plan {
+            BinaryPlan::Skip(reason) => match subscription_client {
+                None => Ok(UpdateOutcome::CoreCurrent(reason)),
+                Some(client) => {
+                    self.update_subscription_with_program(
+                        client,
+                        SubscriptionUpdate::WithCurrentCore,
+                        systemctl_program,
+                        health_delay,
+                    )
                     .await
-            }
+                }
+            },
             BinaryPlan::Install(mut binary) => {
-                let config = self
-                    .stage_downloaded_config(client, Some(&binary.version))
+                if let Some(client) = subscription_client {
+                    binary.config = Some(
+                        self.stage_downloaded_config(client, Some(&binary.version))
+                            .await?,
+                    );
+                }
+                let backup = self
+                    .install_binary_with_program(
+                        binary,
+                        systemctl_program,
+                        health_delay,
+                        InstallMode::Update,
+                    )
                     .await?;
-                binary.config = Some(config);
-                self.install_binary_with_program(binary, systemctl_program, health_delay, true)
-                    .await?;
-                Ok(StageStatus::Installed)
+                Ok(if backup.was_active {
+                    UpdateOutcome::Restarted
+                } else {
+                    UpdateOutcome::KeptInactive
+                })
             }
         }
     }
@@ -613,7 +642,8 @@ mod tests {
             config_url: format!("{}/config.yaml", server.uri()),
             ..Config::default()
         };
-        let mihoto = Mihoto::from_config(config);
+        let mut mihoto = Mihoto::from_config(config);
+        mihoto.mihomo_target_service_path = dir.path().join("mihomo.service").display().to_string();
         let client = mihoto.download_client().unwrap();
         let plan = mihoto
             .prepare_binary(&client, false, Some("invalid-but-unused"))
@@ -632,7 +662,7 @@ mod tests {
         assert!(!target.exists());
         let program = service(dir.path(), false, "");
         mihoto
-            .install_binary_with_program(handle, &program, Duration::ZERO, false)
+            .install_binary_with_program(handle, &program, Duration::ZERO, InstallMode::Init)
             .await
             .unwrap();
         assert_eq!(fs::read(&target).unwrap(), binary);
@@ -781,7 +811,12 @@ esac
             let result = match mihoto.stage_binary(&download) {
                 Ok(staged) => {
                     mihoto
-                        .install_binary_with_program(staged, &program, Duration::ZERO, true)
+                        .install_binary_with_program(
+                            staged,
+                            &program,
+                            Duration::ZERO,
+                            InstallMode::Update,
+                        )
                         .await
                 }
                 Err(error) => Err(error),
@@ -798,12 +833,7 @@ esac
 
     #[tokio::test]
     async fn successful_install_defers_activation_until_init_service_setup() {
-        for (existing, active, activate, restarted) in [
-            (false, false, false, false),
-            (true, false, false, false),
-            (true, true, false, false),
-            (true, false, true, true),
-        ] {
+        for (existing, active) in [(false, false), (true, false), (true, true)] {
             let dir = tempfile::tempdir().unwrap();
             let mihoto = installation(dir.path(), existing);
             let program = service(dir.path(), active, "");
@@ -814,7 +844,7 @@ esac
             let bytes = candidate(0);
             let staged = mihoto.stage_binary(&archive(&bytes)).unwrap();
             mihoto
-                .install_binary_with_program(staged, &program, Duration::ZERO, activate)
+                .install_binary_with_program(staged, &program, Duration::ZERO, InstallMode::Init)
                 .await
                 .unwrap();
             assert_eq!(fs::read(&mihoto.mihomo_target_binary_path).unwrap(), bytes);
@@ -827,7 +857,7 @@ esac
                 0o755
             );
             let calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
-            assert_eq!(calls.contains("restart mihomo.service"), restarted);
+            assert!(!calls.contains("restart mihomo.service"));
             assert!(!calls.contains("reset-failed"));
         }
     }
@@ -858,7 +888,7 @@ esac
         );
         let program = service(dir.path(), true, "");
         let backup = mihoto
-            .install_binary_with_program(staged, &program, Duration::ZERO, false)
+            .install_binary_with_program(staged, &program, Duration::ZERO, InstallMode::Init)
             .await
             .unwrap();
         assert_eq!(
@@ -890,6 +920,152 @@ esac
     }
 
     #[tokio::test]
+    async fn core_only_restarts_exactly_once_for_an_active_install_and_never_for_a_skip() {
+        for active in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mihoto = installation(dir.path(), true);
+            let program = service(dir.path(), active, "");
+            let log = dir.path().join("calls");
+            let skip = BinaryPlan::Skip("already at v1.0.0".into());
+            let outcome = mihoto
+                .apply_core_update(skip, None, &program, Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome,
+                UpdateOutcome::CoreCurrent("already at v1.0.0".into())
+            );
+            assert!(!log.exists());
+
+            let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
+            let outcome = mihoto
+                .apply_core_update(BinaryPlan::Install(staged), None, &program, Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(
+                fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
+                candidate(0)
+            );
+            let calls = fs::read_to_string(log).unwrap();
+            if active {
+                assert_eq!(outcome, UpdateOutcome::Restarted);
+                assert_eq!(calls.matches("stop mihomo.service").count(), 1);
+                assert_eq!(calls.matches("restart mihomo.service").count(), 1);
+                assert_eq!(calls.matches("NRestarts").count(), 2);
+            } else {
+                assert_eq!(outcome, UpdateOutcome::KeptInactive);
+                assert_eq!(calls, "is-active --quiet mihomo.service\n");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn combined_update_with_current_core_compares_effective_yaml_after_overrides() {
+        let client = Client::new();
+        for active in [false, true] {
+            for changed in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut mihoto = installation(dir.path(), true);
+                let program = service(dir.path(), active, "");
+                let source = dir.path().join("subscription.yaml");
+                let installed_port = if changed { 7891 } else { 7890 };
+                fs::write(
+                    &mihoto.mihomo_target_config_path,
+                    format!("# previous\nmixed-port: {installed_port}\nrules: []\n"),
+                )
+                .unwrap();
+                fs::write(&source, "rules: []\nmixed-port: 1111\n").unwrap();
+                mihoto.config.config_url = reqwest::Url::from_file_path(source).unwrap().into();
+                mihoto.config.mihomo_config.mixed_port = Some(7890);
+                let skip = BinaryPlan::Skip("already at v1.0.0".into());
+                let outcome = mihoto
+                    .apply_core_update(skip, Some(&client), &program, Duration::ZERO)
+                    .await
+                    .unwrap();
+                let installed = fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap();
+                assert!(installed.contains("mixed-port: 7890"));
+                assert!(!installed.contains("# previous"));
+                let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+                if active && changed {
+                    assert_eq!(outcome, UpdateOutcome::Restarted);
+                    assert_eq!(calls.matches("restart mihomo.service").count(), 1);
+                    assert_eq!(calls.matches("NRestarts").count(), 2);
+                } else {
+                    assert_eq!(
+                        outcome,
+                        if active {
+                            UpdateOutcome::ConfigUnchanged
+                        } else {
+                            UpdateOutcome::KeptInactive
+                        }
+                    );
+                    assert_eq!(calls, "is-active --quiet mihomo.service\n");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_activity_query_leaves_the_core_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mihoto = installation(dir.path(), true);
+        let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
+        let program = service(dir.path(), false, "");
+        fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
+        let error = mihoto
+            .apply_core_update(BinaryPlan::Install(staged), None, &program, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("is-active"), "{error:#}");
+        assert_eq!(
+            fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
+            original
+        );
+    }
+
+    #[tokio::test]
+    async fn inactive_combined_install_rolls_back_a_partial_switch_without_service_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mihoto = installation(dir.path(), true);
+        let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
+        let source = dir.path().join("subscription.yaml");
+        fs::write(&source, "mixed-port: 7890\n").unwrap();
+        mihoto.config.config_url = reqwest::Url::from_file_path(source).unwrap().into();
+        // Remove the validated staging path so the config rename fails after the core swap.
+        let binary = br#"#!/bin/sh
+case "$1" in
+-v) echo 'Mihomo Meta v2.0.0' ;;
+-t) rm "$5" ;;
+esac
+"#;
+        let staged = mihoto.stage_binary(&archive(binary)).unwrap();
+        let program = service(dir.path(), false, "");
+        let error = mihoto
+            .apply_core_update(
+                BinaryPlan::Install(staged),
+                Some(&Client::new()),
+                &program,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("was rolled back"), "{error:#}");
+        assert_eq!(
+            fs::read(&mihoto.mihomo_target_binary_path).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read_to_string(&mihoto.mihomo_target_config_path).unwrap(),
+            "rules: []\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("calls")).unwrap(),
+            "is-active --quiet mihomo.service\n"
+        );
+    }
+
+    #[tokio::test]
     async fn combined_update_switches_or_restores_both_files() {
         let server = MockServer::start().await;
         let archive = archive(&candidate(0));
@@ -897,11 +1073,11 @@ esac
         let digest = format!("{:x}", Sha256::digest(&body));
         Mock::given(path("/mihomo.gz"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
-            .expect(2)
+            .expect(3)
             .mount(&server)
             .await;
 
-        for fail in [false, true] {
+        for (active, fail) in [(false, false), (true, false), (true, true)] {
             let dir = tempfile::tempdir().unwrap();
             let mut mihoto = installation(dir.path(), true);
             executable(
@@ -915,10 +1091,12 @@ esac
             mihoto.config.config_url = reqwest::Url::from_file_path(&subscription).unwrap().into();
             mihoto.config.remote_mihomo_binary_url = Some(format!("{}/mihomo.gz", server.uri()));
             mihoto.config.remote_mihomo_binary_sha256 = Some(digest.clone());
-            let program = service(dir.path(), true, if fail { "restart" } else { "" });
+            let program = service(dir.path(), active, if fail { "restart" } else { "" });
 
+            let client = Client::new();
+            let plan = mihoto.prepare_core_update(&client, None).await.unwrap();
             let result = mihoto
-                .update_core_and_config_with_program(&Client::new(), None, &program, Duration::ZERO)
+                .apply_core_update(plan, Some(&client), &program, Duration::ZERO)
                 .await;
             assert_eq!(result.is_err(), fail, "{result:?}");
             assert_eq!(
@@ -930,31 +1108,37 @@ esac
                 if fail { "rules: []\n" } else { new_config },
             );
             let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-            assert_eq!(
-                calls.matches("restart mihomo.service").count(),
-                if fail { 2 } else { 1 }
-            );
+            if active {
+                assert_eq!(
+                    calls.matches("restart mihomo.service").count(),
+                    if fail { 2 } else { 1 }
+                );
+                if !fail {
+                    assert_eq!(result.unwrap(), UpdateOutcome::Restarted);
+                }
+            } else {
+                assert_eq!(result.unwrap(), UpdateOutcome::KeptInactive);
+                assert_eq!(calls, "is-active --quiet mihomo.service\n");
+            }
         }
     }
 
     #[tokio::test]
     async fn installation_failures_restore_binary_permissions_and_prior_service_state() {
-        for (active, failure, recovery_failed) in [
-            (true, "restart", false),
-            (true, "health", false),
-            (true, "loop", false),
-            (false, "restart", false),
-            (true, "stop", false),
-            (false, "stop", true),
-            (true, "recovery", true),
+        for (failure, recovery_failed) in [
+            ("restart", false),
+            ("health", false),
+            ("loop", false),
+            ("stop", false),
+            ("recovery", true),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mihoto = installation(dir.path(), true);
             let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
-            let program = service(dir.path(), active, failure);
+            let program = service(dir.path(), true, failure);
             let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
             let error = mihoto
-                .install_binary_with_program(staged, &program, Duration::ZERO, true)
+                .install_binary_with_program(staged, &program, Duration::ZERO, InstallMode::Update)
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -975,14 +1159,11 @@ esac
                 0o751
             );
             let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-            assert_eq!(calls.contains("reset-failed mihomo.service"), active);
-            if !active {
-                assert_eq!(
-                    calls.matches("restart mihomo.service").count(),
-                    usize::from(failure != "stop")
-                );
-                assert!(calls.ends_with("stop mihomo.service\n"));
-            }
+            assert!(calls.contains("reset-failed mihomo.service"));
+            assert_eq!(
+                calls.matches("restart mihomo.service").count(),
+                if failure == "stop" { 1 } else { 2 }
+            );
         }
     }
 
@@ -994,7 +1175,7 @@ esac
         let program = service(dir.path(), true, "replace");
         let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
         let error = mihoto
-            .install_binary_with_program(staged, &program, Duration::ZERO, true)
+            .install_binary_with_program(staged, &program, Duration::ZERO, InstallMode::Update)
             .await
             .unwrap_err();
         assert!(

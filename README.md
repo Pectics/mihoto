@@ -223,6 +223,17 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 
 ### Update Components and Manage the Timer
 
+Updates preserve the running state of `mihomo.service`. If you stopped the service, Mihoto still validates and installs updates but leaves it stopped, including during rollback. It skips the running-service health check and leaves boot enablement alone. If systemd cannot report the service state, Mihoto aborts before replacing the core or configuration.
+
+| Update | When `mihomo.service` is running |
+| :--- | :--- |
+| Timer, `mihoto update`, or `mihoto update --config` | Restart once after a successful subscription refresh, even if the YAML is unchanged. |
+| `mihoto update --core` | Restart once after installing a core. If the installed version is already current, leave the service running without a restart. |
+| `mihoto update --all` | Refresh the subscription even when the core is current. Restart once if a core was installed or the effective YAML changed after local overrides. Formatting and comments alone do not trigger a restart. |
+| `mihoto update --ui` or `mihoto update --geodata` | Refresh the selected assets without restarting the service. |
+
+The update summary reports whether Mihoto restarted the service or why it skipped the restart. If a restart fails its health check, recovery can restart the previous installation. Explicit service commands, `init`, and `apply` retain their own startup behavior.
+
 ```sh
 # Refresh subscription config and apply local overrides (default)
 sudo mihoto update

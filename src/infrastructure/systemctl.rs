@@ -126,6 +126,25 @@ mod tests {
     }
 
     #[test]
+    fn checked_activity_distinguishes_inactive_from_query_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let query =
+            |program: &Path| Systemctl::try_is_active_with_program(program, "mihomo.service");
+        let active = command_script(dir.path(), "active", "exit 0");
+        let inactive = command_script(dir.path(), "inactive", "exit 3");
+        assert!(query(&active).unwrap());
+        assert!(!query(&inactive).unwrap());
+        for body in ["exit 1", "exit 4", "kill -TERM $$"] {
+            let program = command_script(dir.path(), "failure", body);
+            assert!(query(&program)
+                .unwrap_err()
+                .to_string()
+                .contains("is-active"));
+        }
+        assert!(query(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
     fn property_query_accepts_u64_and_reports_every_failure_kind() {
         let dir = tempfile::tempdir().unwrap();
         let valid = command_script(
@@ -222,13 +241,22 @@ impl Systemctl {
     }
 
     pub fn is_active_with_program(program: &Path, service: &str) -> bool {
-        Command::new(program)
+        Self::try_is_active_with_program(program, service).unwrap_or(false)
+    }
+
+    /// Only systemctl's "not running" exit code permits an inactive update.
+    pub fn try_is_active_with_program(program: &Path, service: &str) -> Result<bool> {
+        let status = Command::new(program)
             .arg("is-active")
             .arg("--quiet")
             .arg(service)
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .with_context(|| format!("failed to query systemctl is-active for {service}"))?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(3) => Ok(false),
+            _ => anyhow::bail!("systemctl is-active for {service} exited with {status}"),
+        }
     }
 
     /// Returns `true` if the given system service is enabled for autostart.
