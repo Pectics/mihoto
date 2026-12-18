@@ -24,12 +24,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
         with:
@@ -54,6 +55,8 @@ jobs:
             *) PRERELEASE=false ;;
           esac
           printf 'tag=%s\nversion=%s\nprerelease=%s\n' "$TAG" "$VERSION" "$PRERELEASE" >> "$GITHUB_OUTPUT"
+          COMMIT="$(git rev-parse --verify HEAD)"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
   quality:
     name: Verify release candidate
@@ -62,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.commit }}
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
         with:
           toolchain: 1.88.0
@@ -78,15 +81,17 @@ jobs:
           scripts/check-release-workflow.sh
           scripts/check-product-contract.sh
 
-  build:
+  # The matrix builds all four archives once and tests those same artifacts.
+  host-acceptance:
+    name: Linux acceptance
     needs: [validate, quality]
-    uses: ./.github/workflows/build-archives.yml
+    uses: ./.github/workflows/real-host.yml
     with:
-      ref: ${{ needs.validate.outputs.tag }}
+      ref: ${{ needs.validate.outputs.commit }}
 
   assemble:
     name: Assemble immutable release artifacts
-    needs: build
+    needs: host-acceptance
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -118,17 +123,9 @@ jobs:
         with:
           subject-path: release-artifacts/mihoto-*.tar.gz
 
-  host-acceptance:
-    name: Verify candidate on real systemd and TUN hosts
-    if: ${{ false }}
-    needs: [validate, quality]
-    uses: ./.github/workflows/real-host.yml
-    with:
-      ref: ${{ needs.validate.outputs.tag }}
-
   release:
     name: Publish verified release
-    needs: [validate, quality, assemble, attest]
+    needs: [validate, quality, host-acceptance, assemble, attest]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

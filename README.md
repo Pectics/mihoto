@@ -304,6 +304,10 @@ cargo test --locked --all-targets --no-default-features
 scripts/check-product-contract.sh
 ```
 
+Pull requests and pushes to `main` run one [CI job](https://github.com/Pectics/mihoto/actions/workflows/ci.yml) with Rust checks, tests with and without self-update, and installer and workflow contract checks.
+
+Before publishing a stable or release-candidate tag, the release workflow builds four Linux archives and tests them across 26 distribution containers and two native VMs. Assembly, attestation, and publication wait for the full matrix to pass. To run it without publishing, select [Linux acceptance matrix](https://github.com/Pectics/mihoto/actions/workflows/real-host.yml) in GitHub Actions and enter the commit or tag to test.
+
 ## Acknowledgments
 
 - [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) provides the proxy core that mihoto manages.
