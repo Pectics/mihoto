@@ -1,4 +1,4 @@
-use crate::application::ports::UpdateOperations;
+use crate::application::ports::{UpdateOperations, UpdateOutcome};
 use crate::application::stage::StageStatus;
 use crate::infrastructure::mihomo::Mihoto;
 
@@ -8,8 +8,8 @@ use anyhow::Result;
 use reqwest::Client;
 
 impl UpdateOperations for (&Mihoto, &Client) {
-    fn update_config(&self) -> impl Future<Output = Result<StageStatus>> {
-        self.0.update_config_and_restart(self.1)
+    fn update_config(&self) -> impl Future<Output = Result<UpdateOutcome>> {
+        self.0.update_subscription(self.1)
     }
 
     fn update_geodata(&self) -> impl Future<Output = Result<StageStatus>> {
@@ -20,14 +20,14 @@ impl UpdateOperations for (&Mihoto, &Client) {
         self.0.update_ui(self.1)
     }
 
-    fn update_core(&self, arch: Option<&str>) -> impl Future<Output = Result<StageStatus>> {
+    fn update_core(&self, arch: Option<&str>) -> impl Future<Output = Result<UpdateOutcome>> {
         self.0.update_core(self.1, arch)
     }
 
     fn update_core_and_config(
         &self,
         arch: Option<&str>,
-    ) -> impl Future<Output = Result<StageStatus>> {
+    ) -> impl Future<Output = Result<UpdateOutcome>> {
         self.0.update_core_and_config(self.1, arch)
     }
 }

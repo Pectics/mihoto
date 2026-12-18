@@ -1,5 +1,6 @@
+use crate::application::ports::UpdateOutcome;
 use crate::infrastructure::config_source::fetch_config;
-use crate::infrastructure::config_store::apply_mihomo_override;
+use crate::infrastructure::config_store::{apply_mihomo_override, read_effective_mihomo_config};
 use crate::infrastructure::download::{mihomo_user_agent, DETAIL_PREFIX};
 use crate::infrastructure::filesystem::try_decode_base64_file_inplace;
 use crate::infrastructure::systemctl::Systemctl;
@@ -17,6 +18,12 @@ use tempfile::NamedTempFile;
 
 use super::core::{core_command_output, installed_mihomo_version};
 use super::{Mihoto, StageStatus, StagedBinary, SERVICE_HEALTH_DELAY};
+
+#[derive(PartialEq, Eq)]
+pub(super) enum SubscriptionUpdate {
+    Standalone,
+    WithCurrentCore,
+}
 
 impl Mihoto {
     fn ensure_config_root_secure(&self) -> Result<()> {
@@ -239,7 +246,7 @@ impl Mihoto {
         if !health_delay.is_zero() {
             tokio::time::sleep(health_delay).await;
         }
-        if !Systemctl::is_active_with_program(systemctl_program, "mihomo.service") {
+        if !Systemctl::try_is_active_with_program(systemctl_program, "mihomo.service")? {
             anyhow::bail!("mihomo.service did not remain active after starting");
         }
         let restarts_after =
@@ -272,14 +279,31 @@ impl Mihoto {
             .await
     }
 
-    pub(super) async fn update_config_and_restart_with_program(
+    pub(super) async fn update_subscription_with_program(
         &self,
         client: &Client,
+        mode: SubscriptionUpdate,
         systemctl_program: &Path,
         health_delay: Duration,
-    ) -> Result<StageStatus> {
+    ) -> Result<UpdateOutcome> {
+        let was_active =
+            Systemctl::try_is_active_with_program(systemctl_program, "mihomo.service")?;
+        // Only --all with a current core can skip an active subscription restart.
+        // A missing or invalid previous YAML must not prevent a repair.
+        let effective = || read_effective_mihomo_config(&self.mihomo_target_config_root);
+        let previous = if was_active && mode == SubscriptionUpdate::WithCurrentCore {
+            effective().ok()
+        } else {
+            None
+        };
         let backup = self.backup_current_config()?;
         self.update_config(client).await?;
+        if !was_active {
+            return Ok(UpdateOutcome::KeptInactive);
+        }
+        if previous.is_some_and(|old| effective().is_ok_and(|new| old == new)) {
+            return Ok(UpdateOutcome::ConfigUnchanged);
+        }
         if let Err(restart_error) = self
             .restart_and_verify_with_program(systemctl_program, health_delay)
             .await
@@ -300,12 +324,13 @@ impl Mihoto {
 				)),
 			};
         }
-        Ok(StageStatus::Installed)
+        Ok(UpdateOutcome::Restarted)
     }
 
-    pub async fn update_config_and_restart(&self, client: &Client) -> Result<StageStatus> {
-        self.update_config_and_restart_with_program(
+    pub async fn update_subscription(&self, client: &Client) -> Result<UpdateOutcome> {
+        self.update_subscription_with_program(
             client,
+            SubscriptionUpdate::Standalone,
             Path::new("systemctl"),
             SERVICE_HEALTH_DELAY,
         )

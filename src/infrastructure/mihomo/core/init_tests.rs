@@ -49,7 +49,7 @@ impl InitOperations for Sandbox {
 
     async fn install_binary(&self, binary: StagedBinary) -> Result<CoreInstallBackup> {
         self.app
-            .install_binary_with_program(binary, &self.program, Duration::ZERO, false)
+            .install_binary_with_program(binary, &self.program, Duration::ZERO, InstallMode::Init)
             .await
     }
 

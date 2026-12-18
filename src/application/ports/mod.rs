@@ -10,6 +10,6 @@ pub(crate) use commands::{
 };
 pub(crate) use init::{BinaryPlan, InitOperations};
 pub(crate) use stage_events::{InitEvents, StageEvents};
-pub(crate) use update::UpdateOperations;
+pub(crate) use update::{UpdateOperations, UpdateOutcome};
 #[cfg(feature = "self_update")]
 pub(crate) use upgrade::UpgradeOperations;

@@ -1,4 +1,4 @@
-use crate::application::ports::{StageEvents, UpdateOperations};
+use crate::application::ports::{StageEvents, UpdateOperations, UpdateOutcome};
 use crate::application::stage::{StageReport, StageStatus};
 
 use anyhow::{bail, Result};
@@ -36,36 +36,23 @@ where
                 StageStatus::Skipped("skipped due to earlier failures".to_string()),
             );
         } else {
-            report
-                .run(
-                    "core and config",
-                    Some("updating the core and subscription together"),
-                    || operations.update_core_and_config(options.arch),
-                )
-                .await;
+            report.begin(
+                "core and config",
+                Some("updating the core and subscription together"),
+            );
+            record_update(
+                &mut report,
+                "core and config",
+                operations.update_core_and_config(options.arch).await,
+            );
         }
     } else if options.core {
-        report
-            .run("core", Some("refreshing mihomo core"), || {
-                operations.update_core(options.arch)
-            })
-            .await;
-        if !report.has_failures() && report.has_installed("core") {
-            report.record(
-                "service restart",
-                StageStatus::Skipped("completed transactionally with core update".to_string()),
-            );
-        } else if report.has_failures() {
-            report.record(
-                "service restart",
-                StageStatus::Skipped("skipped due to earlier failures".to_string()),
-            );
-        } else {
-            report.record(
-                "service restart",
-                StageStatus::Skipped("core already up to date".to_string()),
-            );
-        }
+        report.begin("core", Some("refreshing mihomo core"));
+        record_update(
+            &mut report,
+            "core",
+            operations.update_core(options.arch).await,
+        );
     } else if options.ui {
         report
             .run("ui", Some("refreshing dashboard assets"), || {
@@ -79,17 +66,8 @@ where
             })
             .await;
     } else if options.config || (!options.core && !options.geodata && !options.ui) {
-        report
-            .run("config", Some("refreshing subscription config"), || {
-                operations.update_config()
-            })
-            .await;
-        let reason = if report.has_failures() {
-            "skipped due to earlier failures"
-        } else {
-            "completed transactionally with config update"
-        };
-        report.record("service restart", StageStatus::Skipped(reason.to_string()));
+        report.begin("config", Some("refreshing subscription config"));
+        record_update(&mut report, "config", operations.update_config().await);
     }
 
     report.print("update summary");
@@ -97,6 +75,37 @@ where
         bail!("one or more update stages failed - see summary above");
     }
     Ok(())
+}
+
+fn record_update(
+    report: &mut StageReport<impl StageEvents>,
+    name: &'static str,
+    outcome: Result<UpdateOutcome>,
+) {
+    let restart = match outcome {
+        Ok(UpdateOutcome::Restarted) => StageStatus::Installed,
+        Ok(UpdateOutcome::KeptInactive) => {
+            StageStatus::Skipped("mihomo.service was inactive".into())
+        }
+        Ok(UpdateOutcome::ConfigUnchanged) => {
+            StageStatus::Skipped("core and effective config unchanged".into())
+        }
+        Ok(UpdateOutcome::CoreCurrent(reason)) => {
+            report.record(name, StageStatus::Skipped(reason));
+            report.record(
+                "service restart",
+                StageStatus::Skipped("core already up to date".into()),
+            );
+            return;
+        }
+        // A failure may include a restart and recovery. Report the transaction error itself.
+        Err(error) => {
+            report.record(name, StageStatus::Failed(error));
+            return;
+        }
+    };
+    report.record(name, StageStatus::Installed);
+    report.record("service restart", restart);
 }
 
 #[cfg(test)]
@@ -112,46 +121,48 @@ mod tests {
     struct FakeOperations {
         calls: RefCell<Vec<String>>,
         fail_on: Option<&'static str>,
-        skip_core: bool,
+        outcome: UpdateOutcome,
     }
 
     impl FakeOperations {
-        fn call(&self, name: &'static str) -> Result<StageStatus> {
+        fn call(&self, name: &'static str) -> Result<()> {
             self.calls.borrow_mut().push(name.to_string());
             if self.fail_on == Some(name) {
                 anyhow::bail!("{name} failed");
             }
-            if name == "core" && self.skip_core {
-                return Ok(StageStatus::Skipped("already current".to_string()));
-            }
-            Ok(StageStatus::Installed)
+            Ok(())
+        }
+
+        fn transaction(&self, name: &'static str) -> Result<UpdateOutcome> {
+            self.call(name)?;
+            Ok(self.outcome.clone())
         }
     }
 
     impl UpdateOperations for FakeOperations {
-        fn update_config(&self) -> impl Future<Output = Result<StageStatus>> {
-            ready(self.call("config"))
+        fn update_config(&self) -> impl Future<Output = Result<UpdateOutcome>> {
+            ready(self.transaction("config"))
         }
 
         fn update_geodata(&self) -> impl Future<Output = Result<StageStatus>> {
-            ready(self.call("geodata"))
+            ready(self.call("geodata").map(|_| StageStatus::Installed))
         }
 
         fn update_ui(&self) -> impl Future<Output = Result<StageStatus>> {
-            ready(self.call("ui"))
+            ready(self.call("ui").map(|_| StageStatus::Installed))
         }
 
-        fn update_core(&self, arch: Option<&str>) -> impl Future<Output = Result<StageStatus>> {
+        fn update_core(&self, arch: Option<&str>) -> impl Future<Output = Result<UpdateOutcome>> {
             self.calls.borrow_mut().push(format!("arch:{arch:?}"));
-            ready(self.call("core"))
+            ready(self.transaction("core"))
         }
 
         fn update_core_and_config(
             &self,
             arch: Option<&str>,
-        ) -> impl Future<Output = Result<StageStatus>> {
+        ) -> impl Future<Output = Result<UpdateOutcome>> {
             self.calls.borrow_mut().push(format!("arch:{arch:?}"));
-            ready(self.call("core and config"))
+            ready(self.transaction("core and config"))
         }
     }
 
@@ -179,11 +190,11 @@ mod tests {
         }
     }
 
-    fn operations(fail_on: Option<&'static str>, skip_core: bool) -> FakeOperations {
+    fn operations(fail_on: Option<&'static str>) -> FakeOperations {
         FakeOperations {
             calls: RefCell::new(Vec::new()),
             fail_on,
-            skip_core,
+            outcome: UpdateOutcome::Restarted,
         }
     }
 
@@ -205,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn all_updates_resources_before_one_combined_core_and_config_operation() {
-        let operations = operations(None, false);
+        let operations = operations(None);
         let (events, log) = events();
         run(
             &operations,
@@ -225,23 +236,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_update_is_config_only() {
-        let operations = operations(None, false);
+    async fn default_and_explicit_config_report_the_transaction_result() {
+        for config in [false, true] {
+            let operations = operations(None);
+            let (events, log) = events();
+            run(
+                &operations,
+                UpdateOptions {
+                    config,
+                    ..options()
+                },
+                events,
+            )
+            .await
+            .unwrap();
+            assert_eq!(*operations.calls.borrow(), ["config"]);
+            assert_eq!(
+                log.borrow().summaries[0].1,
+                ["config:Installed", "service restart:Installed"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resource_only_updates_do_not_report_a_service_action() {
+        for (ui, name) in [(true, "ui"), (false, "geodata")] {
+            let operations = operations(None);
+            let (events, log) = events();
+            run(
+                &operations,
+                UpdateOptions {
+                    ui,
+                    geodata: !ui,
+                    ..options()
+                },
+                events,
+            )
+            .await
+            .unwrap();
+            assert_eq!(*operations.calls.borrow(), [name]);
+            assert_eq!(log.borrow().summaries[0].1, [format!("{name}:Installed")]);
+        }
+    }
+
+    #[tokio::test]
+    async fn all_reports_unchanged_effective_config_without_a_restart() {
+        let operations = FakeOperations {
+            outcome: UpdateOutcome::ConfigUnchanged,
+            ..operations(None)
+        };
         let (events, log) = events();
-        run(&operations, options(), events).await.unwrap();
-        assert_eq!(*operations.calls.borrow(), ["config"]);
+        run(
+            &operations,
+            UpdateOptions {
+                all: true,
+                ..options()
+            },
+            events,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            log.borrow().summaries[0].1,
-            [
-                "config:Installed",
-                "service restart:Skipped(\"completed transactionally with config update\")"
-            ]
+            log.borrow().summaries[0].1.last().unwrap(),
+            r#"service restart:Skipped("core and effective config unchanged")"#
         );
     }
 
     #[tokio::test]
     async fn all_skips_core_and_config_after_a_resource_failure() {
-        let operations = operations(Some("geodata"), false);
+        let operations = operations(Some("geodata"));
         let (events, log) = events();
         let result = run(
             &operations,
@@ -264,33 +327,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn core_restart_depends_on_install_status_and_forwards_arch() {
-        for (fail_on, skip_core, expected_calls, expected_tail, succeeds) in [
+    async fn core_reports_restart_or_skip_and_forwards_arch() {
+        for (outcome, expected_tail) in [
+            (UpdateOutcome::Restarted, "service restart:Installed"),
             (
-                None,
-                false,
-                vec!["arch:Some(\"arm64\")", "core"],
-                "service restart:Skipped(\"completed transactionally with core update\")",
-                true,
+                UpdateOutcome::KeptInactive,
+                r#"service restart:Skipped("mihomo.service was inactive")"#,
             ),
             (
-                None,
-                true,
-                vec!["arch:Some(\"arm64\")", "core"],
-                "service restart:Skipped(\"core already up to date\")",
-                true,
-            ),
-            (
-                Some("core"),
-                false,
-                vec!["arch:Some(\"arm64\")", "core"],
-                "service restart:Skipped(\"skipped due to earlier failures\")",
-                false,
+                UpdateOutcome::CoreCurrent("already current".into()),
+                r#"service restart:Skipped("core already up to date")"#,
             ),
         ] {
-            let operations = operations(fail_on, skip_core);
+            let operations = FakeOperations {
+                outcome,
+                ..operations(None)
+            };
             let (events, log) = events();
-            let result = run(
+            run(
                 &operations,
                 UpdateOptions {
                     core: true,
@@ -299,27 +353,36 @@ mod tests {
                 },
                 events,
             )
-            .await;
-            assert_eq!(*operations.calls.borrow(), expected_calls);
+            .await
+            .unwrap();
+            assert_eq!(
+                *operations.calls.borrow(),
+                [r#"arch:Some("arm64")"#, "core"]
+            );
             assert_eq!(log.borrow().summaries[0].1.last().unwrap(), expected_tail);
-            assert_eq!(result.is_ok(), succeeds);
         }
     }
 
     #[tokio::test]
-    async fn config_failure_is_reported_and_restart_is_skipped() {
-        let operations = operations(Some("config"), false);
-        let (events, log) = events();
-        assert!(run(&operations, options(), events).await.is_err());
-        assert_eq!(
-            log.borrow().summaries[0].1.last().unwrap(),
-            "service restart:Skipped(\"skipped due to earlier failures\")"
-        );
+    async fn transaction_failure_does_not_claim_a_restart_was_skipped() {
+        for name in ["config", "core"] {
+            let operations = operations(Some(name));
+            let (events, log) = events();
+            let opts = UpdateOptions {
+                core: name == "core",
+                ..options()
+            };
+            assert!(run(&operations, opts, events).await.is_err());
+            assert_eq!(
+                log.borrow().summaries[0].1,
+                [format!("{name}:Failed({name} failed)")]
+            );
+        }
     }
 
     #[tokio::test]
     async fn all_reports_combined_update_failure() {
-        let operations = operations(Some("core and config"), false);
+        let operations = operations(Some("core and config"));
         let (events, log) = events();
         let result = run(
             &operations,
