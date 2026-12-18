@@ -1,6 +1,6 @@
 use crate::application::ports::{BinaryPlan, InitOperations};
 use crate::application::stage::StageStatus;
-use crate::infrastructure::mihomo::{CoreInstallBackup, Mihoto, StagedBinary};
+use crate::infrastructure::mihomo::{ConfigTransaction, CoreInstallBackup, Mihoto, StagedBinary};
 use crate::infrastructure::timer;
 
 use std::future::Future;
@@ -11,6 +11,7 @@ use reqwest::Client;
 impl InitOperations for (&Mihoto, &Client) {
     type BinaryHandle = StagedBinary;
     type InstallBackup = CoreInstallBackup;
+    type ConfigBackup = ConfigTransaction;
 
     fn prepare_binary(
         &self,
@@ -38,8 +39,12 @@ impl InitOperations for (&Mihoto, &Client) {
         &self,
         force: bool,
         binary: Option<&mut Self::BinaryHandle>,
-    ) -> impl Future<Output = Result<StageStatus>> {
+    ) -> impl Future<Output = Result<(StageStatus, Option<ConfigTransaction>)>> {
         self.0.ensure_remote_config(self.1, force, binary)
+    }
+
+    fn rollback_config_install(&self, backup: ConfigTransaction) -> Result<()> {
+        backup.restore().map(|_| ())
     }
 
     fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>> {

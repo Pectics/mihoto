@@ -165,6 +165,10 @@ After editing `/etc/mihoto.toml`, apply changes without re-downloading the subsc
 sudo mihoto apply
 ```
 
+`apply` rebuilds `config.yaml` offline from the last decoded subscription snapshot and the current TOML overrides. Removing a field or section restores the subscription value. Keys added only by that override disappear. Keep local changes in the TOML file because the next rebuild can replace edits to `config.yaml`.
+
+**Upgrading an existing installation?** If the snapshot is missing, `apply` stops before changing the effective configuration, restarting Mihomo, or touching the timer. Run `sudo mihoto update --config` once to fetch the subscription and create the snapshot. With a custom manager file, use `sudo mihoto --config /path/to/mihoto.toml update --config`.
+
 Key configuration rules:
 
 - **Sparse deep merge**: Omitted TOML fields never overwrite subscription values. Present tables merge recursively into `/etc/mihomo/config.yaml`, converting TOML `snake_case` field names to Mihomo's `kebab-case` YAML keys (while preserving user-defined map keys under `hosts`, `dns.nameserver_policy`, `dns.proxy_server_nameserver_policy`, `sniffer.sniff`, and `tuic_server.users`).
@@ -181,7 +185,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 | :--- | :---: | :---: | :--- |
 | `mihoto init [--force] [-y\|--yes] [--arch <ARCH>]` | Yes | Bootstraps | Provision core, subscription config, optional GeoData/UI, `mihomo.service`, and timer |
 | `mihoto update [--config\|--core\|--geodata\|--ui\|--all] [--arch <ARCH>]` | Yes | Yes | Refresh selected component(s); defaults to `--config` when no component flag is given |
-| `mihoto apply` | Yes | Yes | Re-merge `[mihomo_config]` into `/etc/mihomo/config.yaml`, validate, restart, and sync timer |
+| `mihoto apply` | Yes | Yes | Rebuild from the cached subscription and current overrides, validate, restart, and sync timer |
 | `mihoto start \| stop \| restart` | Yes | No | Start, stop, or restart `mihomo.service` |
 | `mihoto status` | No | No | Show `systemctl status mihomo.service` |
 | `mihoto log` (alias: `logs`) | No | No | Follow recent service logs via `journalctl -xeu mihomo.service -n 10 -f` |
@@ -199,6 +203,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 | `/usr/local/bin/mihomo` | `0755` | Managed Mihomo core binary (configurable via `mihomo_binary_path`) |
 | `/etc/mihoto.toml` | `0600` | Manager settings and `[mihomo_config]` local overrides |
 | `/etc/mihomo` | `0750` | Mihomo working directory containing `config.yaml` (`0600`), GeoData, and UI assets |
+| `/etc/mihomo/.mihoto-subscription.yaml` | `0600` | Private decoded subscription before local overrides |
 | `/etc/systemd/system/mihomo.service` | `0644` | System unit running Mihomo as `root` with `CAP_NET_ADMIN` and `CAP_NET_RAW` |
 | `/etc/systemd/system/mihoto-update.service` | `0644` | Oneshot unit executing `mihoto --config <path> update` |
 | `/etc/systemd/system/mihoto-update.timer` | `0644` | Persistent `systemd` timer triggering periodic subscription updates |
@@ -209,7 +214,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 - **Preflight validation and health-checked rollback**: Staged cores must pass `-v` version checks, and merged configurations must pass `mihomo -t -d /etc/mihomo -f <staged-config>` before cutover. After restarting `mihomo.service`, `mihoto` waits through a 5-second health window and verifies both `systemctl is-active` and an unchanged `NRestarts` counter; on failure or crash-loop, `mihoto` restores the backed-up configuration or binary and recovers the prior service state.
 - **Strict permissions and read-only isolation**: Secret-bearing files (`/etc/mihoto.toml` and `/etc/mihomo/config.yaml`) are persisted atomically with `0600` permissions inside `0750` `/etc/mihomo`. Unprivileged inspection commands never create or rewrite configuration files.
 - **Serialized changes**: Commands that change system state wait for the same lock at `/run/mihoto.lock`, including updates launched by the timer.
-- **Core and configuration cutover**: When `init` or `update --all` installs a new core, that core validates the staged YAML before either file is replaced. A failed service start restores the previous core and configuration. `update --all` refreshes optional assets before applying the pair.
+- **Core and configuration cutover**: When `init` or `update --all` installs a new core, that core validates the staged YAML before any file is replaced. A failed service start restores the previous core, configuration, and subscription snapshot. `update --all` refreshes optional assets before the switch.
 
 <p align="center">
   <picture>

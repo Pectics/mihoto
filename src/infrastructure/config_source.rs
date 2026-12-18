@@ -1,16 +1,34 @@
 use crate::infrastructure::download::download_file;
 use crate::infrastructure::filesystem::create_parent_dir;
 
-use std::path::Path;
+use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
 use anyhow::{bail, Context, Result};
 use reqwest::{Client, Url};
+
+/// Compare file identities so a symlink or hard link cannot feed a managed
+/// output back into the subscription cache.
+pub(super) fn check_subscription_source(source: &fs::Metadata, outputs: &[&Path]) -> Result<()> {
+    for path in outputs {
+        if path.try_exists()? {
+            let output = fs::metadata(path)?;
+            if (source.dev(), source.ino()) == (output.dev(), output.ino()) {
+                bail!(
+                    "subscription source must be separate from {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Fetch a subscription into a staging file; local sources are read without modification.
 pub(crate) async fn fetch_config(
     client: &Client,
     source: &str,
     destination: &Path,
+    outputs: &[&Path],
     user_agent: impl FnOnce() -> Result<String>,
 ) -> Result<()> {
     let Some((_, rest)) = source
@@ -40,6 +58,7 @@ pub(crate) async fn fetch_config(
             path.display()
         );
     }
+    check_subscription_source(&metadata, outputs)?;
     let contents = tokio::fs::read(&path)
         .await
         .with_context(|| format!("failed to read local subscription {}", path.display()))?;
@@ -69,9 +88,15 @@ mod tests {
             format!("FILE://localhost{}", url.path()),
         ] {
             let staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
-            fetch_config(&Client::new(), &address, staged.path(), || unreachable!())
-                .await
-                .unwrap();
+            fetch_config(
+                &Client::new(),
+                &address,
+                staged.path(),
+                &[],
+                || unreachable!(),
+            )
+            .await
+            .unwrap();
             assert_eq!(fs::read(staged.path()).unwrap(), contents);
             assert_eq!(
                 fs::metadata(staged.path()).unwrap().permissions().mode() & 0o777,
@@ -102,9 +127,15 @@ mod tests {
                 .to_string(),
         ] {
             assert!(
-                fetch_config(&Client::new(), &source, &destination, || unreachable!())
-                    .await
-                    .is_err(),
+                fetch_config(
+                    &Client::new(),
+                    &source,
+                    &destination,
+                    &[],
+                    || unreachable!()
+                )
+                .await
+                .is_err(),
                 "{source}"
             );
             assert_eq!(fs::read_to_string(&destination).unwrap(), "unchanged");

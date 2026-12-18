@@ -7,6 +7,7 @@ use crate::application::{
     stage::StageEntry,
 };
 use crate::domain::{config::Config, mihomo_config::GeoxUrl};
+use crate::infrastructure::mihomo::ConfigTransaction;
 use flate2::{write::GzEncoder, Compression};
 use std::{io::Write, path::PathBuf};
 use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
@@ -20,6 +21,7 @@ struct Sandbox {
 impl InitOperations for Sandbox {
     type BinaryHandle = StagedBinary;
     type InstallBackup = CoreInstallBackup;
+    type ConfigBackup = ConfigTransaction;
 
     async fn prepare_binary(
         &self,
@@ -33,10 +35,14 @@ impl InitOperations for Sandbox {
         &self,
         force: bool,
         binary: Option<&mut StagedBinary>,
-    ) -> Result<StageStatus> {
+    ) -> Result<(StageStatus, Option<ConfigTransaction>)> {
         self.app
             .ensure_remote_config(&self.client, force, binary)
             .await
+    }
+
+    fn rollback_config_install(&self, backup: ConfigTransaction) -> Result<()> {
+        backup.restore().map(|_| ())
     }
 
     async fn ensure_geodata(&self, force: bool) -> Result<StageStatus> {
@@ -126,7 +132,13 @@ esac
     ] {
         Mock::given(path(url))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
-            .expect(1)
+            .expect(
+                if url == "/core.gz" && !force && root.join("mihomo").exists() {
+                    0
+                } else {
+                    1
+                },
+            )
             .mount(&server)
             .await;
     }
@@ -197,7 +209,28 @@ async fn fresh_init_validates_after_geodata_and_before_install() {
     assert_eq!(calls.lines().next(), Some("validate"));
     assert_eq!(calls.matches("validate").count(), 1);
     assert!(root.join("mihomo").is_file());
-    assert!(root.join("config/config.yaml").is_file());
+    let raw = fs::read_to_string(root.join("config/.mihoto-subscription.yaml")).unwrap();
+    assert_eq!(raw, "rules: []\n");
+    assert!(fs::read_to_string(root.join("config/config.yaml"))
+        .unwrap()
+        .contains("geox-url:"));
+}
+
+#[tokio::test]
+async fn init_with_an_installed_core_rolls_back_config_on_service_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    crate::infrastructure::mihomo::tests::fake_mihomo(root, 0);
+    fs::create_dir(root.join("config")).unwrap();
+    let target = root.join("config/config.yaml");
+    fs::write(&target, "port: 1234\n").unwrap();
+    fs::write(root.join("fail-enable"), "").unwrap();
+    let (result, failures) = run_init(root, false).await;
+    assert!(result.is_err());
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].starts_with("service start:"), "{failures:?}");
+    assert_eq!(fs::read_to_string(target).unwrap(), "port: 1234\n");
+    assert!(!root.join("config/.mihoto-subscription.yaml").exists());
 }
 
 #[tokio::test]
@@ -228,6 +261,8 @@ async fn partial_enable_and_failed_disable_still_restore_the_old_unit() {
             "{calls}"
         );
         assert_eq!(fs::read_to_string(root.join("mihomo")).unwrap(), "old core");
+        assert!(!root.join("config/config.yaml").exists());
+        assert!(!root.join("config/.mihoto-subscription.yaml").exists());
         if blocked {
             assert!(rollback.contains("daemon-reload failed"), "{rollback}");
             let (_, retained) = rollback.split_once("backup retained at ").unwrap();

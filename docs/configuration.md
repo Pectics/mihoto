@@ -23,18 +23,28 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `mihomo_arch` | `string` | *unset* | Overrides automatic Mihomo architecture detection unless `--arch` is passed on the command line. |
 | `mihoto_binary_path` | `string` | `"/usr/local/bin/mihoto"` | **Required, absolute path.** Executable invoked by `mihoto-update.service` and removed by `mihoto uninstall --purge`. |
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
-| `mihomo_config_root` | `string` | `"/etc/mihomo"` | **Required, absolute path.** Working directory (`0750`) holding `config.yaml` (`0600`), GeoData files, and relative `external_ui` directories. |
+| `mihomo_config_root` | `string` | `"/etc/mihomo"` | **Required, absolute path.** Working directory (`0750`) holding `config.yaml` and `.mihoto-subscription.yaml` (both `0600`), GeoData files, and relative `external_ui` directories. |
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). The timer runs the same subscription refresh as `mihoto update`. Each successful refresh restarts a running service once and leaves a stopped service stopped. Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
 | `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
 
 **Migration note.** If you are upgrading from an older release with a non-empty custom top-level `remote_mihomo_binary_url` and no digest, add the top-level `remote_mihomo_binary_sha256` key to the same TOML file before the next custom core download. Set it to a trusted, independently obtained 64-hex-digit SHA-256 digest of the compressed `.gz` archive and refresh it whenever the archive changes. Users relying on automatic stable or alpha release lookup need no configuration change.
+
+## Subscription snapshots and offline changes
+
+`mihoto init` caches the decoded YAML from `config_url` in `.mihoto-subscription.yaml` before applying any overrides. Later runs reuse this private snapshot unless it is missing or you specify `--force`. For a local `file://` subscription, keep the source separate from both managed YAML files.
+
+`mihoto apply` reads only the cached subscription and current TOML settings to rebuild the effective configuration. Removing `stack` from `[mihomo_config.tun]`, for example, restores the upstream `tun.stack` or removes the key if the subscription omits it. Other overrides still apply. Removing the last override restores the subscription on its own.
+
+If you upgraded from a release without snapshots or deleted the snapshot, `apply` exits without fetching the subscription, changing `config.yaml`, restarting the service, or reconciling the timer. Run `sudo mihoto update --config` first. For a custom manager path, run `sudo mihoto --config /path/to/mihoto.toml update --config`. The merged `config.yaml` cannot recover values hidden by earlier overrides.
+
+Use `update --config` or `update --all` to pick up a changed subscription or `config_url`. A successful refresh saves the new snapshot even if local overrides hide every upstream change. Validation precedes installation, and rollback restores the previous snapshot along with the effective configuration.
 
 ## `[mihomo_config]` Merge Semantics
 
 1. **Sparse patch generation**: Every field in `[mihomo_config]` is optional. Omitted keys produce no YAML patch and leave upstream subscription values untouched.
 2. **YAML anchor resolution**: If the subscription YAML uses anchors and `<<` merge keys, `mihoto` resolves them before applying overrides.
 3. **Recursive table merging**: Nested TOML tables merge recursively into existing YAML mappings. Scalar values and arrays (`[...]`, `[[mihomo_config.listeners]]`) replace the target YAML key at that path.
-4. **No-op preservation**: If merging `[mihomo_config]` produces no semantic change to the YAML document, `config.yaml` is not rewritten.
+4. **No-op preservation** keeps the contents and formatting of `config.yaml` when the generated YAML is semantically equivalent to the installed file.
 5. **Key normalization (`snake_case` to `kebab-case`)**:
    - Standard TOML keys convert underscores (`_`) to hyphens (`-`) when rendered to YAML (for example, `mixed_port` becomes `mixed-port`, and `auto_route` becomes `auto-route`).
    - User-defined map keys inside the following 5 tables are **preserved verbatim** without underscore conversion:

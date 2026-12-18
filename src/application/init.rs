@@ -53,6 +53,7 @@ where
         }
     };
 
+    let mut config_backup = None;
     if report.stage_failed("mihomo binary") {
         report.record(
             "remote config",
@@ -63,10 +64,16 @@ where
             "remote config",
             Some("fetching and merging subscription config"),
         );
-        let status = operations
+        let status = match operations
             .ensure_remote_config(force, staged_binary.as_mut())
             .await
-            .unwrap_or_else(StageStatus::Failed);
+        {
+            Ok((status, backup)) => {
+                config_backup = backup;
+                status
+            }
+            Err(error) => StageStatus::Failed(error),
+        };
         report.record("remote config", status);
     }
     report
@@ -189,15 +196,29 @@ where
                 }
             }
         }
-        if let Some(backup) = backup.filter(|_| {
-            report.stage_failed("systemd service") || report.stage_failed("service start")
-        }) {
+        let service_failed =
+            report.stage_failed("systemd service") || report.stage_failed("service start");
+        if let Some(backup) = backup.filter(|_| service_failed) {
             report
                 .run(
                     "rollback",
                     Some("restoring the previous core and config"),
                     || async {
                         operations.rollback_binary_install(backup).await?;
+                        Ok(StageStatus::Installed)
+                    },
+                )
+                .await;
+        } else if let Some(backup) =
+            config_backup.filter(|_| service_failed || report.stage_failed("config validation"))
+        {
+            // With the existing core, the config stage installed the files itself.
+            report
+                .run(
+                    "rollback",
+                    Some("restoring the previous config"),
+                    || async {
+                        operations.rollback_config_install(backup)?;
                         Ok(StageStatus::Installed)
                     },
                 )
@@ -241,6 +262,7 @@ mod tests {
     impl InitOperations for FakeOperations {
         type BinaryHandle = &'static str;
         type InstallBackup = ();
+        type ConfigBackup = ();
 
         fn prepare_binary(
             &self,
@@ -266,14 +288,18 @@ mod tests {
             &self,
             _force: bool,
             binary: Option<&mut Self::BinaryHandle>,
-        ) -> impl Future<Output = Result<StageStatus>> {
+        ) -> impl Future<Output = Result<(StageStatus, Option<()>)>> {
             assert_eq!(binary.map(|handle| *handle), Some("binary"));
             self.calls.borrow_mut().push("remote config");
             ready(if self.fail_remote {
                 Err(anyhow::anyhow!("remote failed"))
             } else {
-                Ok(StageStatus::Installed)
+                Ok((StageStatus::Installed, None))
             })
+        }
+
+        fn rollback_config_install(&self, _: ()) -> Result<()> {
+            self.status("rollback config").map(|_| ())
         }
 
         fn ensure_geodata(&self, _force: bool) -> impl Future<Output = Result<StageStatus>> {
@@ -410,6 +436,7 @@ mod branch_tests {
     impl InitOperations for ScenarioOperations {
         type BinaryHandle = &'static str;
         type InstallBackup = ();
+        type ConfigBackup = ();
 
         fn prepare_binary(
             &self,
@@ -444,7 +471,7 @@ mod branch_tests {
             &self,
             force: bool,
             binary: Option<&mut Self::BinaryHandle>,
-        ) -> impl Future<Output = Result<StageStatus>> {
+        ) -> impl Future<Output = Result<(StageStatus, Option<()>)>> {
             assert_eq!(
                 binary.map(|handle| *handle),
                 (!self.skip_binary && self.fail_on != Some("prepare")).then_some("binary handle")
@@ -455,8 +482,12 @@ mod branch_tests {
             ready(if self.fail_on == Some("remote") {
                 Err(anyhow::anyhow!("remote failed"))
             } else {
-                Ok(StageStatus::Installed)
+                Ok((StageStatus::Installed, self.skip_binary.then_some(())))
             })
+        }
+
+        fn rollback_config_install(&self, _: ()) -> Result<()> {
+            self.status("rollback config").map(|_| ())
         }
 
         fn ensure_geodata(&self, force: bool) -> impl Future<Output = Result<StageStatus>> {
@@ -607,7 +638,7 @@ mod branch_tests {
     async fn sequential_failures_stop_only_the_dependent_tail() {
         for (failure, expected_last_call) in [
             ("install", "install"),
-            ("validate", "validate"),
+            ("validate", "rollback config"),
             ("service", "rollback"),
             ("service running", "rollback"),
             ("timer", "timer:/etc/mihoto.toml"),

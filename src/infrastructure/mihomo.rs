@@ -7,6 +7,7 @@ mod uninstall;
 
 pub(crate) use crate::application::stage::StageStatus;
 use crate::domain::config::Config;
+pub(crate) use config::ConfigTransaction;
 
 #[cfg(test)]
 use std::fs;
@@ -32,13 +33,13 @@ pub struct Mihoto {
 pub(crate) struct StagedBinary {
     path: TempPath,
     version: String,
-    config: Option<NamedTempFile>,
+    config: Option<config::StagedConfig>,
 }
 
 #[derive(Debug)]
 pub(crate) struct CoreInstallBackup {
     binary: Option<NamedTempFile>,
-    config: Option<Option<NamedTempFile>>,
+    config: Option<ConfigTransaction>,
     service: Option<ServiceBackup>,
     was_active: bool,
 }
