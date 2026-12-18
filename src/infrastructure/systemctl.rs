@@ -22,17 +22,24 @@ impl Systemctl {
 }
 
 #[cfg(test)]
+pub(crate) fn command_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    // A concurrent fork can inherit a writable descriptor until exec. Execute
+    // a fixed runner and let the shell read each test's commands as data.
+    let program = dir.join(name);
+    std::fs::write(dir.join(format!("{name}.sh")), body).unwrap();
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-command.sh"),
+        &program,
+    )
+    .unwrap();
+    program
+}
+
+#[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
-    use std::{ffi::OsStr, fs, os::unix::fs::PermissionsExt};
-
-    fn command_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    use std::ffi::OsStr;
 
     #[test]
     fn builder_preserves_exact_argument_order() {
@@ -134,8 +141,12 @@ mod tests {
         let inactive = command_script(dir.path(), "inactive", "exit 3");
         assert!(query(&active).unwrap());
         assert!(!query(&inactive).unwrap());
-        for body in ["exit 1", "exit 4", "kill -TERM $$"] {
-            let program = command_script(dir.path(), "failure", body);
+        for (name, body) in [
+            ("failure", "exit 1"),
+            ("unknown", "exit 4"),
+            ("terminated", "kill -TERM $$"),
+        ] {
+            let program = command_script(dir.path(), name, body);
             assert!(query(&program)
                 .unwrap_err()
                 .to_string()
@@ -148,10 +159,17 @@ mod tests {
     fn property_query_accepts_u64_and_reports_every_failure_kind() {
         let dir = tempfile::tempdir().unwrap();
         let valid = command_script(
-			dir.path(),
-			"valid",
-			"test \"$1\" = show || exit 2\ntest \"$2\" = mihomo.service || exit 3\ntest \"$3\" = --property || exit 4\ntest \"$4\" = NRestarts || exit 5\ntest \"$5\" = --value || exit 6\nprintf '42\\n'",
-		);
+            dir.path(),
+            "valid",
+            r#"test "$#" = 5 || exit 1
+test "$1" = show || exit 2
+test "$2" = mihomo.service || exit 3
+test "$3" = --property || exit 4
+test "$4" = NRestarts || exit 5
+test "$5" = --value || exit 6
+echo 42
+"#,
+        );
         let invalid = command_script(dir.path(), "invalid", "printf 'many\\n'");
         let failure = command_script(dir.path(), "failure", "exit 9");
 

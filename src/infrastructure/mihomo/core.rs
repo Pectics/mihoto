@@ -499,6 +499,7 @@ mod init_tests;
 mod tests {
     use super::*;
     use crate::domain::config::Config;
+    use crate::infrastructure::systemctl::command_script;
     use flate2::{write::GzEncoder, Compression};
     use std::{fs, io::Write, os::unix::fs::PermissionsExt};
     use wiremock::{
@@ -723,56 +724,45 @@ mod tests {
         mihoto
     }
 
-    // State lives in each case's temp directory; no PATH or process-wide environment changes.
     fn service(dir: &Path, active: bool, failure: &str) -> std::path::PathBuf {
-        let program = dir.join("systemctl");
-        fs::write(
-            &program,
-            format!(
-                r#"#!/bin/sh
-cd '{}'
+        let initial_status = if active { 0 } else { 3 };
+        command_script(
+            dir,
+            "systemctl",
+            &format!(
+                r#"
 echo "$*" >> calls
+failure='{failure}'
 count=$(cat restarts 2>/dev/null || echo 0)
 new=false
 grep -q 'new core' mihomo 2>/dev/null && new=true
 case "$1" in
 is-active)
-    if [ "$count" = 0 ]; then {}; fi
-    if $new && [ '{}' = health ]; then exit 3; fi
+    if [ "$count" = 0 ]; then exit {initial_status}; fi
+    if $new && [ "$failure" = health ]; then exit 3; fi
     exit 0 ;;
 is-enabled) exit 1 ;;
 daemon-reload) exit 0 ;;
 show)
-    if $new && [ '{}' = loop ] && [ "$count" -gt 0 ]; then echo 1; else echo 0; fi ;;
+    if $new && [ "$failure" = loop ] && [ "$count" -gt 0 ]; then echo 1; else echo 0; fi ;;
 stop)
-    if [ '{}' = replace ]; then
+    if [ "$failure" = replace ]; then
         if [ -f mihomo ]; then rm mihomo; mkdir mihomo; fi
         exit 0
     fi
-    [ '{}' != stop ] ;;
+    [ "$failure" != stop ] ;;
 restart)
     echo $((count + 1)) > restarts
     if $new; then
-        case '{}' in restart|recovery) exit 1 ;; esac
+        case "$failure" in restart|recovery) exit 1 ;; esac
     fi ;;
 reset-failed)
-    [ '{}' != recovery ] ;;
+    [ "$failure" != recovery ] ;;
 *) exit 9 ;;
 esac
 "#,
-                dir.display(),
-                if active { "exit 0" } else { "exit 3" },
-                failure,
-                failure,
-                failure,
-                failure,
-                failure,
-                failure
             ),
         )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        program
     }
 
     #[tokio::test]
@@ -1027,8 +1017,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let mihoto = installation(dir.path(), true);
         let original = fs::read(&mihoto.mihomo_target_binary_path).unwrap();
-        let program = service(dir.path(), false, "");
-        fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        let program = command_script(dir.path(), "systemctl", "exit 1");
         let staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
         let error = mihoto
             .apply_core_update(BinaryPlan::Install(staged), None, &program, Duration::ZERO)

@@ -8,6 +8,7 @@ use crate::application::{
 };
 use crate::domain::{config::Config, mihomo_config::GeoxUrl};
 use crate::infrastructure::mihomo::ConfigTransaction;
+use crate::infrastructure::systemctl::command_script;
 use flate2::{write::GzEncoder, Compression};
 use std::{io::Write, path::PathBuf};
 use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
@@ -156,12 +157,10 @@ esac
     });
     let mut app = Mihoto::from_config(config);
     app.mihomo_target_service_path = root.join("mihomo.service").display().to_string();
-    let program = root.join("systemctl");
-    fs::write(
-        &program,
-        r#"#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
+    let program = command_script(
+        root,
+        "systemctl",
+        r#"set -eu
 echo "$*" >> calls
 case "$1" in
     is-active) test -e active ;;
@@ -179,9 +178,7 @@ case "$1" in
     *) exit 9 ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let sandbox = Sandbox {
         app,
         client: Client::new(),

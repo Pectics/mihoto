@@ -1,6 +1,7 @@
 use super::config::SubscriptionUpdate;
 use super::*;
 use crate::application::ports::UpdateOutcome;
+use crate::infrastructure::systemctl::command_script;
 use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -11,18 +12,19 @@ use wiremock::{
 };
 
 fn fake_systemctl(dir: &Path, query_exit: i32) -> PathBuf {
-    let program = dir.join("systemctl");
-    let log = dir.join("systemctl.log");
-    fs::write(
-			&program,
-			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  is-active|is-enabled) exit {query_exit} ;;\n  show) printf '0\\n'; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
-				log.display()
-			),
-		)
-		.unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    program
+    command_script(
+        dir,
+        "systemctl",
+        &format!(
+            r#"printf '%s\n' "$*" >> systemctl.log
+case "$1" in
+    is-active|is-enabled) exit {query_exit} ;;
+    show) echo 0 ;;
+    *) exit 0 ;;
+esac
+"#,
+        ),
+    )
 }
 
 pub(super) fn fake_mihomo(dir: &Path, validation_exit: i32) -> PathBuf {
@@ -41,39 +43,38 @@ pub(super) fn fake_mihomo(dir: &Path, validation_exit: i32) -> PathBuf {
 }
 
 fn fake_unhealthy_then_recovered_systemctl(dir: &Path, fail_on_query: usize) -> PathBuf {
-    let program = dir.join("systemctl-health");
-    let log = dir.join("systemctl-health.log");
-    let state = dir.join("systemctl-health.state");
-    fs::write(
-			&program,
-			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = show ]; then printf '0\\n'; exit 0; fi\nif [ \"$1\" = is-active ]; then\n  count=$(cat '{}' 2>/dev/null || printf '0')\n  count=$((count + 1))\n  printf '%s' \"$count\" > '{}'\n  if [ \"$count\" = {fail_on_query} ]; then exit 3; fi\nfi\nexit 0\n",
-				log.display(),
-				state.display(),
-				state.display()
-			),
-		)
-		.unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    program
+    command_script(
+        dir,
+        "systemctl-health",
+        &format!(
+            r#"printf '%s\n' "$*" >> systemctl-health.log
+if [ "$1" = show ]; then echo 0; exit 0; fi
+if [ "$1" = is-active ]; then
+    count=$(cat systemctl-health.state 2>/dev/null || echo 0)
+    count=$((count + 1))
+    echo "$count" > systemctl-health.state
+    if [ "$count" = {fail_on_query} ]; then exit 3; fi
+fi
+exit 0
+"#,
+        ),
+    )
 }
 
 fn fake_restart_loop_then_recovered_systemctl(dir: &Path) -> PathBuf {
-    let program = dir.join("systemctl-restarts");
-    let log = dir.join("systemctl-restarts.log");
-    let state = dir.join("systemctl-restarts.state");
-    fs::write(
-			&program,
-			format!(
-				"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  is-active) exit 0 ;;\n  show)\n    count=$(cat '{}' 2>/dev/null || printf '0')\n    count=$((count + 1))\n    printf '%s' \"$count\" > '{}'\n    case \"$count\" in\n      1) printf '0\\n' ;;\n      *) printf '4\\n' ;;\n    esac\n    exit 0\n    ;;\n  *) exit 0 ;;\nesac\n",
-				log.display(),
-				state.display(),
-				state.display()
-			),
-		)
-		.unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    program
+    command_script(
+        dir,
+        "systemctl-restarts",
+        r#"printf '%s\n' "$*" >> systemctl-restarts.log
+if [ "$1" = show ]; then
+    count=$(cat systemctl-restarts.state 2>/dev/null || echo 0)
+    count=$((count + 1))
+    echo "$count" > systemctl-restarts.state
+    if [ "$count" = 1 ]; then echo 0; else echo 4; fi
+fi
+exit 0
+"#,
+    )
 }
 
 #[test]

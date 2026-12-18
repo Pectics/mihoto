@@ -40,6 +40,7 @@ fn acquire_at(path: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
 
     #[test]
     fn a_separate_open_cannot_lock_until_the_guard_is_dropped() {
@@ -47,13 +48,26 @@ mod tests {
         let path = dir.path().join("mihoto.lock");
         let guard = acquire_at(&path).unwrap();
         let other = File::open(&path).unwrap();
-        let try_lock = || {
+        let lock = move |flags| {
             // SAFETY: other owns the descriptor across each call.
-            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+            if unsafe { libc::flock(other.as_raw_fd(), flags) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
         };
-        assert_eq!(try_lock(), -1);
-        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            lock(libc::LOCK_EX | libc::LOCK_NB).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         drop(guard);
-        assert_eq!(try_lock(), 0);
+
+        // A parallel fork can hold a copy of the guard until exec. Let the kernel
+        // wake the waiter when the last copy closes, with a deadline for leaks.
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(lock(libc::LOCK_EX)).unwrap());
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the second open should acquire the lock after the guard drops")
+            .unwrap();
     }
 }
