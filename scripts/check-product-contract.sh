@@ -18,8 +18,10 @@ for required in \
 	'aarch64-unknown-linux-musl' \
 	'Ubuntu 22.04' \
 	'Ubuntu 24.04' \
-	'not supported' \
-	'not migrated automatically' \
+	'64-bit Linux with `systemd` as PID 1' \
+	'system-wide units' \
+	'manual migration' \
+	'remote_config_url' \
 	'uninstall --purge' \
 	'SHA-256 digest' \
 	'attestation' \

@@ -144,7 +144,7 @@ pub fn detect_arch() -> Result<String> {
         "arm" => Ok("armv7".to_string()),
         // x86 32-bit
         "x86" => Ok("386".to_string()),
-        // MIPS 64-bit little-endian
+        // MIPS 64-bit
         "mips64" => Ok("mips64".to_string()),
         // MIPS 64-bit little-endian
         "mips64el" => Ok("mips64le".to_string()),
@@ -280,11 +280,9 @@ mod tests {
 
     #[test]
     fn test_detect_arch_returns_valid_value() {
-        // This test verifies that detect_arch() returns a valid architecture on the current system
         let result = detect_arch();
         assert!(result.is_ok());
         let arch = result.unwrap();
-        // Updated to include amd64-compatible as the new default for x86_64
         assert!(SUPPORTED_ARCHS.contains(&arch.as_str()));
     }
 

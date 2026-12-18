@@ -25,7 +25,7 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `mihomo_binary_path` | `string` | `"/usr/local/bin/mihomo"` | **Required, absolute path.** Installation path for the managed Mihomo core binary. |
 | `mihomo_config_root` | `string` | `"/etc/mihomo"` | **Required, absolute path.** Working directory (`0750`) holding `config.yaml` and `.mihoto-subscription.yaml` (both `0600`), GeoData files, and relative `external_ui` directories. |
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). The timer runs the same subscription refresh as `mihoto update`. Each successful refresh restarts a running service once and leaves a stopped service stopped. Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
-| `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
+| `strict_config_keys` | `boolean` | `true` | Set to `true` to reject unknown keys in `[mihomo_config]` or `false` to pass them through to `config.yaml`. Both modes check the types of known fields. |
 
 **Upgrading a custom core installation?** If your TOML file specifies a non-empty `remote_mihomo_binary_url`, add its matching `remote_mihomo_binary_sha256` before the next download. For automatic stable and alpha downloads, `mihoto` obtains the digest from GitHub.
 
@@ -47,7 +47,7 @@ Use `update --config` or `update --all` to pick up a changed subscription or `co
 4. **File preservation**: When the generated YAML has the same values as the installed configuration, `mihoto` keeps the existing `config.yaml`, including comments and formatting.
 5. **Key normalization (`snake_case` to `kebab-case`)**:
    - Standard TOML keys convert underscores (`_`) to hyphens (`-`) when rendered to YAML (for example, `mixed_port` becomes `mixed-port`, and `auto_route` becomes `auto-route`).
-   - User-defined map keys inside the following 5 tables are **preserved verbatim** without underscore conversion:
+   - User-defined map keys **keep their original spelling** in these tables.
      - `[mihomo_config.hosts]`
      - `[mihomo_config.dns.nameserver_policy]`
      - `[mihomo_config.dns.proxy_server_nameserver_policy]`
@@ -109,7 +109,7 @@ Only `[mihomo_config].external_controller` recognizes the literal `if://` prefix
 
 ### GeoData Settings and `[mihomo_config.geox_url]`
 
-`mihoto init` and `mihoto update --geodata` skip GeoData management unless `[mihomo_config.geox_url]` is present:
+Set `[mihomo_config.geox_url]` to enable GeoData downloads. `mihoto init` installs missing files, and `mihoto init --force`, `mihoto update --geodata`, and `mihoto update --all` refresh them.
 
 - **MMDB mode** (`geodata_mode = false` or omitted): Requires `geox_url.mmdb` and downloads it to `<mihomo_config_root>/country.mmdb`.
 - **DAT mode** (`geodata_mode = true`): Requires both `geox_url.geoip` and `geox_url.geosite`, downloading them to `<mihomo_config_root>/geoip.dat` and `<mihomo_config_root>/geosite.dat`.

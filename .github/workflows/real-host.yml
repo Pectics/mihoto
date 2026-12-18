@@ -176,4 +176,4 @@ jobs:
               | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
           fi
           echo >> "$GITHUB_STEP_SUMMARY"
-          echo 'This tests the GitHub VM kernel and an isolated IPv4 network. Physical NICs and other kernels are outside its scope.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The HTTP test sends IPv4 traffic between two network namespaces linked by a virtual Ethernet pair on the GitHub VM.' >> "$GITHUB_STEP_SUMMARY"

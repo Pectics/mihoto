@@ -71,10 +71,6 @@ pub async fn run_upgrade(no_confirm: bool, target: Option<String>) -> Result<()>
         prefix.green().bold(),
         release.tag_name.bold().green()
     );
-    println!(
-        "{} Please restart Mihoto for the new version to take effect",
-        prefix.yellow()
-    );
     Ok(())
 }
 

@@ -166,7 +166,9 @@ fn control_is_reserved_and_leaves_configuration_untouched() {
         .args(["control", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("external-controller"));
+        .stdout(predicate::str::contains(
+            "Reserved for Mihomo external-controller operations",
+        ));
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("missing.toml");
     Command::cargo_bin("mihoto")

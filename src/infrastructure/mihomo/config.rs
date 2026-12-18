@@ -84,7 +84,7 @@ impl ConfigTransaction {
     }
 }
 
-// Unlike fs::copy, this never copies potentially permissive source modes.
+// Copy just the contents so the destination keeps mode 0600 regardless of the source mode.
 fn private_copy(source: &Path, root: &Path) -> Result<NamedTempFile> {
     let mut copy = NamedTempFile::new_in(root)?;
     copy.as_file()
@@ -446,7 +446,7 @@ impl Mihoto {
             &cached
         };
         let effective = private_copy(source, Path::new(&self.mihomo_target_config_root))?;
-        // Compare against the installed YAML later, since a zero-length patch can remove old overrides.
+        // Compare the result with the installed YAML even when the last override was removed.
         apply_mihomo_override(
             effective.path().to_string_lossy().as_ref(),
             &self.config.mihomo_config,

@@ -28,13 +28,13 @@
 - **Setup**: `mihoto init` installs the core, prepares the subscription and optional GeoData and dashboard files, starts and enables `mihomo.service`, and configures the update timer.
 - **Updates and rollback**: `mihoto` validates the configuration before installation. Updates preserve the service's running or stopped state. If a restart fails its health check, `mihoto` restores the previous files.
 - **Local settings**: Set ports, TUN, DNS, and other host-specific options in `/etc/mihoto.toml`. Each subscription refresh reapplies those settings.
-- **Verified releases**: Enforces GitHub Release asset SHA-256 digest verification, build provenance attestations, and atomic binary replacement across installation and self-upgrades.
+- **Release verification** uses the archive's SHA-256 digest. The installer and `mihoto upgrade` replace the binary atomically after verification. You can also [verify the build provenance](#release-verification).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-overview-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-overview-light.svg">
-    <img alt="mihoto system architecture overview: merging subscription YAML and /etc/mihoto.toml into systemd-managed mihomo.service" src="./docs/assets/hero-overview-light.svg" width="840">
+    <img alt="mihoto merges subscription YAML with local settings from /etc/mihoto.toml and validates config.yaml for mihomo.service" src="./docs/assets/hero-overview-light.svg" width="840">
   </picture>
 </p>
 
@@ -42,14 +42,14 @@
 
 | Requirement | Supported Baseline |
 | :--- | :--- |
-| Operating system | Linux with `systemd` as PID 1 (verified on `Ubuntu 22.04` and `Ubuntu 24.04`; compatible with Debian, Fedora/RHEL, Arch, and other `systemd` distributions) |
+| Operating system | 64-bit Linux with `systemd` as PID 1. `mihoto` manages system-wide units. |
+| Distributions | Verified on Ubuntu 22.04 and Ubuntu 24.04. Compatible with Debian, Fedora/RHEL, Arch, and other distributions that meet the system requirements. |
 | Prebuilt `mihoto` targets | `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-gnu`, `aarch64-unknown-linux-musl` |
 | Privileges | `root` (via `sudo`) for installation and state-changing commands; read-only status, log, completion, and update-check commands run unprivileged |
 | Installer utilities | `curl` or `wget`, `tar`, `sha256sum`, and `jq` (`install.sh` installs `jq` via `apt-get`, `dnf`, or `pacman` if missing) |
 
 > [!IMPORTANT]
-> - Non-`systemd` Linux distributions, macOS, Windows, per-user service managers, and 32-bit targets (such as `i686`) are **not supported**.
-> - Existing manual or third-party Mihomo setups are **not migrated automatically**. Provision a clean system configuration in `/etc/mihoto.toml` before running `mihoto init` (within `/etc/mihoto.toml` itself, the legacy `remote_config_url` key is migrated in place to `config_url`).
+> **Existing Mihomo installations** managed by hand or with another tool require manual migration. Before running `mihoto init`, back up your configuration, review the [managed files](#managed-files), and set `config_url` and any local overrides in `/etc/mihoto.toml`.
 
 ## Install
 
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/Pectics/mihoto/main/install.sh | su
 
 ### Release Verification
 
-Both [install.sh](./install.sh) and `mihoto upgrade` validate the target archive against the **SHA-256 digest** published in GitHub Release metadata before extraction, enforce that the archive contains a single `mihoto` executable, run a `--version` smoke check, and replace `/usr/local/bin/mihoto` atomically.
+Both [install.sh](./install.sh) and `mihoto upgrade` check the **SHA-256 digest** from GitHub Release metadata before extraction. They require an archive containing a single `mihoto` executable and run it with `--version` before installation. The installer writes to `/usr/local/bin/mihoto`. An upgrade replaces the running CLI executable at its current path.
 
 Every release archive also carries a GitHub build provenance **attestation**. To verify a downloaded archive manually with the GitHub CLI:
 
@@ -139,7 +139,7 @@ gh attestation verify mihoto-v0.1.3-x86_64-unknown-linux-gnu.tar.gz --repo Pecti
 
 ## Configuration
 
-`mihoto` reads `/etc/mihoto.toml` by default (override with `-c, --config <ABSOLUTE_PATH>`). Top-level keys configure `mihoto` itself, while `[mihomo_config]` defines sparse local overrides merged into `/etc/mihomo/config.yaml`:
+`mihoto` reads `/etc/mihoto.toml` by default (override with `-c, --config <ABSOLUTE_PATH>`). Top-level keys configure `mihoto` itself. Use `[mihomo_config]` for local settings to merge into `/etc/mihomo/config.yaml`.
 
 ```toml
 config_url = "https://example.com/subscription.yaml"
@@ -181,8 +181,9 @@ sudo mihoto apply
 Key configuration rules:
 
 - **Merge rules**: Each TOML table overrides the corresponding subscription fields recursively. Field names change from `snake_case` to `kebab-case`. [User-defined map keys](./docs/configuration.md#mihomo_config-merge-semantics) keep their spelling.
-- **Typo protection vs. forward compatibility**: `strict_config_keys = true` (default) rejects unknown keys in `[mihomo_config]`. Set `strict_config_keys = false` to pass through newly introduced Mihomo settings not yet modeled by `mihoto`.
+- **Key validation** rejects unknown keys in `[mihomo_config]` by default. Set `strict_config_keys = false` to pass through extra keys while keeping type checks for known settings.
 - **Remote and local sources**: `config_url` accepts `http(s)://` endpoints (raw YAML or Base64-encoded YAML) and local `file:///absolute/path.yaml` URLs.
+- In **existing `mihoto` configurations**, `mihoto` [renames `remote_config_url` to `config_url` in place](./docs/configuration.md#file-location-and-permissions) when a state-changing command loads a valid file.
 
 See the [Configuration Reference](./docs/configuration.md) for all manager settings, modeled `[mihomo_config]` sections, GeoData modes (`mmdb` and `dat`), and Mihomo architecture overrides.
 
@@ -193,16 +194,16 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 | Command | Root | Loads Config | Purpose |
 | :--- | :---: | :---: | :--- |
 | `mihoto init [--force] [-y\|--yes] [--arch <ARCH>]` | Yes | Bootstraps | Provision core, subscription config, optional GeoData/UI, `mihomo.service`, and timer |
-| `mihoto update [--config\|--core\|--geodata\|--ui\|--all] [--arch <ARCH>]` | Yes | Yes | Refresh selected component(s); defaults to `--config` when no component flag is given |
+| `mihoto update [--config\|--core\|--geodata\|--ui\|--all] [--arch <ARCH>]` | Yes | Yes | Refresh one component or all components. Defaults to `--config` (subscription). |
 | `mihoto apply` | Yes | Yes | Rebuild from the cached subscription and current overrides, validate, restart, and sync timer |
 | `mihoto start \| stop \| restart` | Yes | No | Start, stop, or restart `mihomo.service` |
 | `mihoto status` | No | No | Show `systemctl status mihomo.service` |
 | `mihoto log` (alias: `logs`) | No | No | Follow recent service logs via `journalctl -xeu mihomo.service -n 10 -f` |
 | `mihoto timer enable \| disable \| status` | `enable`/`disable`: Yes<br>`status`: No | `enable` only | Manage `mihoto-update.timer` (`auto_update_interval` must be `1..=24` hours to enable) |
 | `mihoto upgrade [--check] [-y\|--yes] [--target <TARGET>]` | Install: Yes<br>`--check`: No | No | Check for or install the latest verified stable `mihoto` release |
-| `mihoto uninstall [--purge] [-y\|--yes]` | Yes | If present | Disable and remove managed `systemd` units; `--purge` also removes binaries and configs |
+| `mihoto uninstall [--purge] [-y\|--yes]` | Yes | If present | Disable and remove managed `systemd` units. `--purge` also deletes the binaries, manager configuration, and Mihomo data directory. |
 | `mihoto completions bash \| fish \| zsh` | No | No | Print shell completion script to stdout |
-| `mihoto control` | No | No | Reserved for future `external-controller` operations (not implemented yet) |
+| `mihoto control` | No | No | Reserved for Mihomo `external-controller` operations |
 
 ## Managed Files
 
@@ -297,7 +298,7 @@ sudo mihoto uninstall
 ```
 
 > [!WARNING]
-> Passing `--purge` permanently deletes `/etc/mihomo`, `/usr/local/bin/mihomo`, `/usr/local/bin/mihoto`, and `/etc/mihoto.toml` (refusing unsafe system root paths).
+> `--purge` permanently deletes the configured Mihomo data directory, both binaries, and the manager configuration. The default paths are `/etc/mihomo`, `/usr/local/bin/mihomo`, `/usr/local/bin/mihoto`, and `/etc/mihoto.toml`. Check any custom paths before confirming. `mihoto` rejects unsafe system root paths.
 
 ```sh
 sudo mihoto uninstall --purge

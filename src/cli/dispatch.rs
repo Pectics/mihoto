@@ -32,7 +32,7 @@ pub(crate) async fn run() -> Result<()> {
         config::validate_manager_config_path(Path::new(&args.mihoto_config))?;
     }
 
-    // Read-only commands deliberately do not load or create the manager configuration.
+    // Dispatch these commands before loading the manager configuration or taking the lock.
     match &args.command {
         Some(Commands::Control) => {
             anyhow::bail!("mihoto control is reserved for Mihomo external-controller operations");
@@ -93,7 +93,7 @@ pub(crate) async fn run() -> Result<()> {
         None
     };
 
-    // Handle Init and Setup before constructing Mihoto, which requires a valid config.
+    // Init can create the manager configuration that Mihoto requires.
     if let Some(Commands::Init { force, arch, yes }) = &args.command {
         let config = init_ui::bootstrap_config(&args.mihoto_config, *yes)?;
         config::validate_config(&config)?;

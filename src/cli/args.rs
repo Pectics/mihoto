@@ -38,7 +38,7 @@ pub enum Commands {
     },
     /// Rebuild the config from the cached subscription and local overrides
     Apply,
-    /// Control Mihomo through external-controller (not implemented yet)
+    /// Reserved for Mihomo external-controller operations
     Control,
     /// Start mihomo.service
     Start,
@@ -56,10 +56,12 @@ pub enum Commands {
         #[command(subcommand)]
         timer: TimerCommands,
     },
-    /// Uninstall system units and binaries
+    /// Remove the Mihomo service and update timer
     Uninstall {
+        /// Also delete the binaries, manager configuration, and Mihomo data directory
         #[arg(long)]
         purge: bool,
+        /// Skip the confirmation prompt for --purge
         #[arg(short = 'y', long)]
         yes: bool,
     },

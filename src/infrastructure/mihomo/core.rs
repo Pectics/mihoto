@@ -39,12 +39,10 @@ impl Mihoto {
             .build()?)
     }
 
-    /// Resolve, download and stage a core without replacing the installed binary.
+    /// Stage a core for init when the binary is missing or `force` is set.
     ///
-    /// Skips if the binary exists and `force` is false. The returned [`BinaryPlan`] is
-    /// handed to [`Mihoto::install_binary`] *after* every other download stage so that
-    /// stopping the running mihomo service does not break the user's `https_proxy`
-    /// while we still need to reach the network.
+    /// Init calls [`Mihoto::install_binary`] after all downloads finish so the running
+    /// proxy remains available to hosts that route requests through Mihomo.
     pub async fn prepare_binary(
         &self,
         client: &Client,
