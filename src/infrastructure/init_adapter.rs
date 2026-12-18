@@ -35,12 +35,12 @@ impl InitOperations for (&Mihoto, &Client) {
         self.0.rollback_init_install(backup)
     }
 
-    fn ensure_remote_config(
+    fn ensure_subscription_config(
         &self,
         force: bool,
         binary: Option<&mut Self::BinaryHandle>,
     ) -> impl Future<Output = Result<(StageStatus, Option<ConfigTransaction>)>> {
-        self.0.ensure_remote_config(self.1, force, binary)
+        self.0.ensure_subscription_config(self.1, force, binary)
     }
 
     fn rollback_config_install(&self, backup: ConfigTransaction) -> Result<()> {

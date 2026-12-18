@@ -31,13 +31,13 @@ impl InitOperations for Sandbox {
         self.app.prepare_binary(&self.client, force, arch).await
     }
 
-    async fn ensure_remote_config(
+    async fn ensure_subscription_config(
         &self,
         force: bool,
         binary: Option<&mut StagedBinary>,
     ) -> Result<(StageStatus, Option<ConfigTransaction>)> {
         self.app
-            .ensure_remote_config(&self.client, force, binary)
+            .ensure_subscription_config(&self.client, force, binary)
             .await
     }
 

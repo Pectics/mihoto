@@ -21,7 +21,7 @@ pub enum Commands {
         #[arg(long)]
         arch: Option<String>,
     },
-    /// Update Mihomo components
+    /// Update one component (default: subscription) or all components
     Update {
         #[arg(long, group = "update_component")]
         config: bool,
@@ -36,7 +36,7 @@ pub enum Commands {
         #[arg(long)]
         arch: Option<String>,
     },
-    /// Apply configuration overrides
+    /// Rebuild the config from the cached subscription and local overrides
     Apply,
     /// Control Mihomo through external-controller (not implemented yet)
     Control,

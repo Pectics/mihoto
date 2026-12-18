@@ -521,8 +521,8 @@ impl Mihoto {
         Ok(transaction)
     }
 
-    /// Init can fetch a missing subscription, including on legacy installations.
-    pub async fn ensure_remote_config(
+    /// Reuse the subscription snapshot unless it is missing or init was forced.
+    pub async fn ensure_subscription_config(
         &self,
         client: &Client,
         force: bool,
@@ -555,7 +555,7 @@ impl Mihoto {
         let staged = self.stage_downloaded_config(client, None).await?;
         let backup = self.validate_and_install_config(staged)?;
         println!(
-            "{} Updated and applied config overrides",
+            "{} Refreshed the subscription and rebuilt the Mihomo configuration",
             DETAIL_PREFIX.cyan()
         );
         Ok(backup)
@@ -590,7 +590,7 @@ impl Mihoto {
         let message = if backup.installed.is_empty() {
             "Mihomo configuration unchanged"
         } else {
-            "Applied mihomo config overrides"
+            "Rebuilt the Mihomo configuration from the cached subscription"
         };
         println!("{} {message}", self.prefix.green().bold());
 

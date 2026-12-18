@@ -529,7 +529,7 @@ async fn offline_apply_removes_deleted_fields_sections_and_the_last_override() {
     .mihomo_config;
     let client = Client::new();
     mihoto
-        .ensure_remote_config(&client, false, None)
+        .ensure_subscription_config(&client, false, None)
         .await
         .unwrap();
     fs::remove_file(source).unwrap();
@@ -568,7 +568,7 @@ async fn offline_apply_removes_deleted_fields_sections_and_the_last_override() {
     assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
     assert!(matches!(
         mihoto
-            .ensure_remote_config(&client, false, None)
+            .ensure_subscription_config(&client, false, None)
             .await
             .unwrap(),
         (StageStatus::Skipped(_), None)
@@ -615,7 +615,7 @@ async fn refresh_tracks_masked_upstream_changes_without_replacing_effective_yaml
         "mixed-port: 2\n"
     );
     mihoto
-        .ensure_remote_config(&client, false, None)
+        .ensure_subscription_config(&client, false, None)
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(&target).unwrap(), "mixed-port: 2\n");
@@ -643,11 +643,11 @@ async fn invalid_controller_stops_init_apply_and_update_before_install_or_restar
 
     for error in [
         mihoto
-            .ensure_remote_config(&client, false, None)
+            .ensure_subscription_config(&client, false, None)
             .await
             .unwrap_err(),
         mihoto
-            .ensure_remote_config(&client, true, None)
+            .ensure_subscription_config(&client, true, None)
             .await
             .unwrap_err(),
         mihoto
@@ -711,7 +711,7 @@ async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
 
     let client = Client::new();
     mihoto
-        .ensure_remote_config(&client, false, None)
+        .ensure_subscription_config(&client, false, None)
         .await
         .unwrap();
     assert_eq!(
@@ -731,7 +731,7 @@ async fn local_tun_overrides_apply_to_installed_and_refreshed_subscriptions() {
     fs::remove_file(&config_yaml).unwrap();
     fs::remove_file(&source).unwrap();
     mihoto
-        .ensure_remote_config(&client, false, None)
+        .ensure_subscription_config(&client, false, None)
         .await
         .unwrap();
     let value: serde_yaml::Value = serde_yaml::from_str(&effective()).unwrap();

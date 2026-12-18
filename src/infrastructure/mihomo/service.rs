@@ -129,7 +129,7 @@ impl Mihoto {
 pub(super) fn render_service_string(binary_path: &str, config_root: &str) -> String {
     format!(
         "[Unit]
-Description=mihomo Daemon, Another Clash Kernel.
+Description=Mihomo proxy service
 Wants=network-online.target
 After=network-online.target NetworkManager.service systemd-networkd.service iwd.service
 

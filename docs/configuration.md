@@ -27,7 +27,7 @@ For initial setup and operational workflows, see [README.md](../README.md).
 | `auto_update_interval` | `integer` | `12` | Update timer period in hours (`0..=24`). The timer runs the same subscription refresh as `mihoto update`. Each successful refresh restarts a running service once and leaves a stopped service stopped. Setting `0` disables and removes `mihoto-update.timer` when `mihoto init` or `mihoto apply` runs. |
 | `strict_config_keys` | `boolean` | `true` | When `true`, rejects any unmodeled key inside `[mihomo_config]`. When `false`, preserves unmodeled keys and merges them into `config.yaml` while still type-checking modeled fields. |
 
-**Migration note.** If you are upgrading from an older release with a non-empty custom top-level `remote_mihomo_binary_url` and no digest, add the top-level `remote_mihomo_binary_sha256` key to the same TOML file before the next custom core download. Set it to a trusted, independently obtained 64-hex-digit SHA-256 digest of the compressed `.gz` archive and refresh it whenever the archive changes. Users relying on automatic stable or alpha release lookup need no configuration change.
+**Upgrading a custom core installation?** If your TOML file specifies a non-empty `remote_mihomo_binary_url`, add its matching `remote_mihomo_binary_sha256` before the next download. For automatic stable and alpha downloads, `mihoto` obtains the digest from GitHub.
 
 ## Subscription snapshots and offline changes
 
@@ -35,16 +35,16 @@ For initial setup and operational workflows, see [README.md](../README.md).
 
 `mihoto apply` reads only the cached subscription and current TOML settings to rebuild the effective configuration. Removing `stack` from `[mihomo_config.tun]`, for example, restores the upstream `tun.stack` or removes the key if the subscription omits it. Other overrides still apply. Removing the last override restores the subscription on its own.
 
-If you upgraded from a release without snapshots or deleted the snapshot, `apply` exits without fetching the subscription, changing `config.yaml`, restarting the service, or reconciling the timer. Run `sudo mihoto update --config` first. For a custom manager path, run `sudo mihoto --config /path/to/mihoto.toml update --config`. The merged `config.yaml` cannot recover values hidden by earlier overrides.
+A missing snapshot prevents `apply` from reconstructing subscription values hidden by overrides. It exits before fetching anything or changing the configuration, service, or timer. Run `sudo mihoto update --config` once to create the snapshot. For a custom manager path, run `sudo mihoto --config /path/to/mihoto.toml update --config`.
 
 Use `update --config` or `update --all` to pick up a changed subscription or `config_url`. A successful refresh saves the new snapshot even if local overrides hide every upstream change. Validation precedes installation, and rollback restores the previous snapshot along with the effective configuration.
 
 ## `[mihomo_config]` Merge Semantics
 
-1. **Sparse patch generation**: Every field in `[mihomo_config]` is optional. Omitted keys produce no YAML patch and leave upstream subscription values untouched.
+1. **Local overrides**: Each field in `[mihomo_config]` is optional. Omitted fields inherit their subscription values.
 2. **YAML anchor resolution**: If the subscription YAML uses anchors and `<<` merge keys, `mihoto` resolves them before applying overrides.
 3. **Recursive table merging**: Nested TOML tables merge recursively into existing YAML mappings. Scalar values and arrays (`[...]`, `[[mihomo_config.listeners]]`) replace the target YAML key at that path.
-4. **No-op preservation** keeps the contents and formatting of `config.yaml` when the generated YAML is semantically equivalent to the installed file.
+4. **File preservation**: When the generated YAML has the same values as the installed configuration, `mihoto` keeps the existing `config.yaml`, including comments and formatting.
 5. **Key normalization (`snake_case` to `kebab-case`)**:
    - Standard TOML keys convert underscores (`_`) to hyphens (`-`) when rendered to YAML (for example, `mixed_port` becomes `mixed-port`, and `auto_route` becomes `auto-route`).
    - User-defined map keys inside the following 5 tables are **preserved verbatim** without underscore conversion:
@@ -101,7 +101,7 @@ external_controller = "if://tailscale0:9090"
 secret = "replace-with-a-strong-secret"
 ```
 
-For example, if `tailscale0` has IPv4 address `100.64.0.7`, Mihoto writes `external-controller: 100.64.0.7:9090` to `config.yaml` and keeps the interface name in TOML. It queries Linux directly each time `init`, `apply`, `update --config` (the default update), or `update --all` generates the YAML. No VPN client command is required. After an address change, run `sudo mihoto apply` to refresh the listener. A service restart alone reuses the existing YAML.
+For example, if `tailscale0` has IPv4 address `100.64.0.7`, `mihoto` writes `external-controller: 100.64.0.7:9090` to `config.yaml` and keeps the interface name in TOML. It queries Linux directly when `init`, `apply`, `update --config` (the default update), or `update --all` generates the YAML. After an address change, run `sudo mihoto apply` to refresh the listener. A service restart alone reuses the existing YAML.
 
 The interface must be up and have exactly one distinct usable IPv4 address. IPv6, unspecified, multicast, and limited broadcast addresses are ignored. If the reference is malformed, the interface is missing, or address selection fails, Mihoto stops before replacing the active YAML or restarting the service. It never falls back to a wildcard address. For interfaces with multiple IPv4 addresses, set an explicit `IP:port`.
 

@@ -1,6 +1,6 @@
 [package]
 name = "mihoto"
-description = "Mihomo CLI client on Linux."
+description = "Manage Mihomo as a systemd service on Linux"
 version = "0.1.3"
 edition = "2021"
 readme = "README.md"
@@ -8,7 +8,7 @@ license = "MIT"
 authors = ["Pectics <pectics@outlook.com>", "spencerwooo <spencer.woo@outlook.com>"]
 homepage = "https://github.com/Pectics/mihoto"
 repository = "https://github.com/Pectics/mihoto"
-keywords = ["cli", "clash", "network", "linux", "mihomo"]
+keywords = ["cli", "systemd", "network", "linux", "mihomo"]
 categories = ["command-line-utilities"]
 
 [dev-dependencies]

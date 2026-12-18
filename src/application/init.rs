@@ -30,14 +30,8 @@ where
     let arch = opts.arch.as_deref();
     let mut report = StageReport::new(events);
 
-    // --- download phase -------------------------------------------------------
-    //
-    // Binary is downloaded first so that the running mihomo proxy is still alive
-    // for subsequent requests (config / geodata / UI may all go through
-    // https_proxy=http://127.0.0.1:<port>).  The actual service stop + binary
-    // swap is deferred to the "install binary" stage after all downloads finish.
-
-    report.begin("mihomo binary", Some("downloading mihomo binary"));
+    // Finish downloads while the running proxy can still serve outbound requests.
+    report.begin("mihomo binary", Some("preparing the Mihomo core"));
     let mut staged_binary = match operations.prepare_binary(force, arch).await {
         Ok(BinaryPlan::Install(temp)) => {
             report.record("mihomo binary", StageStatus::Installed);
@@ -53,19 +47,20 @@ where
         }
     };
 
+    const SUBSCRIPTION_CONFIG: &str = "subscription config";
     let mut config_backup = None;
     if report.stage_failed("mihomo binary") {
         report.record(
-            "remote config",
+            SUBSCRIPTION_CONFIG,
             StageStatus::Skipped("core preparation failed".to_string()),
         );
     } else {
         report.begin(
-            "remote config",
-            Some("fetching and merging subscription config"),
+            SUBSCRIPTION_CONFIG,
+            Some("merging local overrides with the subscription"),
         );
         let status = match operations
-            .ensure_remote_config(force, staged_binary.as_mut())
+            .ensure_subscription_config(force, staged_binary.as_mut())
             .await
         {
             Ok((status, backup)) => {
@@ -74,33 +69,27 @@ where
             }
             Err(error) => StageStatus::Failed(error),
         };
-        report.record("remote config", status);
+        report.record(SUBSCRIPTION_CONFIG, status);
     }
     report
-        .run("geodata", Some("downloading geodata"), || {
-            operations.ensure_geodata(force)
-        })
+        .run(
+            "geodata",
+            Some("checking GeoData settings and files"),
+            || operations.ensure_geodata(force),
+        )
         .await;
     report
         .run(
             "web dashboard",
-            Some("downloading dashboard assets"),
+            Some("checking dashboard settings and files"),
             || operations.ensure_ui(force),
         )
         .await;
 
-    // --- install phase --------------------------------------------------------
-    //
-    // All network calls are done.  Now it is safe to stop the running service
-    // (which also tears down the proxy) and swap in the new binary.
-    //
-    // If remote config stage failed we must not proceed: installing a new
-    // binary or restarting mihomo.service on top of a missing / corrupt config.yaml
-    // would break an environment that may have been working before.
-
-    if report.stage_failed("remote config") || report.stage_failed("mihomo binary") {
-        let reason = if report.stage_failed("remote config") {
-            "remote config stage failed"
+    // Both the core and the subscription must be ready before switching the service.
+    if report.stage_failed(SUBSCRIPTION_CONFIG) || report.stage_failed("mihomo binary") {
+        let reason = if report.stage_failed(SUBSCRIPTION_CONFIG) {
+            "subscription config stage failed"
         } else {
             "mihomo binary stage failed"
         };
@@ -110,13 +99,18 @@ where
         report.record("service start", skip());
         report.record("update timer", skip());
     } else {
-        report.begin("install binary", Some("installing mihomo binary"));
         let (install_status, backup) = match staged_binary {
             None => (StageStatus::Skipped("nothing to install".to_string()), None),
-            Some(temp) => match operations.install_binary(temp).await {
-                Ok(backup) => (StageStatus::Installed, Some(backup)),
-                Err(e) => (StageStatus::Failed(e), None),
-            },
+            Some(temp) => {
+                report.begin(
+                    "install binary",
+                    Some("validating the configuration and installing the staged core"),
+                );
+                match operations.install_binary(temp).await {
+                    Ok(backup) => (StageStatus::Installed, Some(backup)),
+                    Err(e) => (StageStatus::Failed(e), None),
+                }
+            }
         };
         report.record("install binary", install_status);
 
@@ -159,7 +153,7 @@ where
             report
                 .run(
                     "systemd service",
-                    Some("writing systemd service"),
+                    Some("checking the mihomo.service unit file"),
                     || async { operations.ensure_service().await },
                 )
                 .await;
@@ -176,7 +170,7 @@ where
                 report
                     .run(
                         "service start",
-                        Some("starting and enabling mihomo.service"),
+                        Some("ensuring mihomo.service is running and enabled"),
                         || async { operations.ensure_service_running().await },
                     )
                     .await;
@@ -249,7 +243,7 @@ mod tests {
 
     struct FakeOperations {
         calls: RefCell<Vec<&'static str>>,
-        fail_remote: bool,
+        fail_subscription: bool,
     }
 
     impl FakeOperations {
@@ -284,15 +278,15 @@ mod tests {
             ready(self.status("rollback").map(|_| ()))
         }
 
-        fn ensure_remote_config(
+        fn ensure_subscription_config(
             &self,
             _force: bool,
             binary: Option<&mut Self::BinaryHandle>,
         ) -> impl Future<Output = Result<(StageStatus, Option<()>)>> {
             assert_eq!(binary.map(|handle| *handle), Some("binary"));
-            self.calls.borrow_mut().push("remote config");
-            ready(if self.fail_remote {
-                Err(anyhow::anyhow!("remote failed"))
+            self.calls.borrow_mut().push("subscription config");
+            ready(if self.fail_subscription {
+                Err(anyhow::anyhow!("subscription failed"))
             } else {
                 Ok((StageStatus::Installed, None))
             })
@@ -351,7 +345,7 @@ mod tests {
     async fn downloads_finish_before_binary_install_and_service_work() {
         let operations = FakeOperations {
             calls: RefCell::new(Vec::new()),
-            fail_remote: false,
+            fail_subscription: false,
         };
         run(
             "/etc/mihoto.toml",
@@ -366,7 +360,7 @@ mod tests {
             *operations.calls.borrow(),
             [
                 "prepare binary",
-                "remote config",
+                "subscription config",
                 "geodata",
                 "ui",
                 "install binary",
@@ -378,10 +372,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_failure_skips_install_and_service_work() {
+    async fn subscription_failure_skips_install_and_service_work() {
         let operations = FakeOperations {
             calls: RefCell::new(Vec::new()),
-            fail_remote: true,
+            fail_subscription: true,
         };
         assert!(run(
             "/etc/mihoto.toml",
@@ -394,7 +388,7 @@ mod tests {
         .is_err());
         assert_eq!(
             *operations.calls.borrow(),
-            ["prepare binary", "remote config", "geodata", "ui"]
+            ["prepare binary", "subscription config", "geodata", "ui"]
         );
     }
 }
@@ -467,7 +461,7 @@ mod branch_tests {
             ready(self.status("rollback").map(|_| ()))
         }
 
-        fn ensure_remote_config(
+        fn ensure_subscription_config(
             &self,
             force: bool,
             binary: Option<&mut Self::BinaryHandle>,
@@ -478,9 +472,9 @@ mod branch_tests {
             );
             self.calls
                 .borrow_mut()
-                .push(format!("remote force:{force}"));
-            ready(if self.fail_on == Some("remote") {
-                Err(anyhow::anyhow!("remote failed"))
+                .push(format!("subscription force:{force}"));
+            ready(if self.fail_on == Some("subscription") {
+                Err(anyhow::anyhow!("subscription failed"))
             } else {
                 Ok((StageStatus::Installed, self.skip_binary.then_some(())))
             })
@@ -589,7 +583,7 @@ mod branch_tests {
             *operations.calls.borrow(),
             [
                 "prepare:true:Some(\"arm64\")",
-                "remote force:true",
+                "subscription force:true",
                 "geodata force:true",
                 "ui force:true",
                 "validate",
@@ -598,13 +592,16 @@ mod branch_tests {
                 "timer:/custom/mihoto.toml"
             ]
         );
+        assert!(log.borrow().summaries[0]
+            .iter()
+            .any(|entry| entry == "subscription config:Installed"));
         assert_eq!(log.borrow().initializing, 1);
         assert_eq!(log.borrow().dashboard, 1);
     }
 
     #[tokio::test]
-    async fn binary_and_remote_failures_skip_every_install_phase() {
-        for failure in ["prepare", "remote"] {
+    async fn binary_and_subscription_failures_skip_every_install_phase() {
+        for failure in ["prepare", "subscription"] {
             let operations = ScenarioOperations::new(Some(failure), false);
             let (events, log) = events();
             assert!(run(
@@ -622,8 +619,8 @@ mod branch_tests {
             let calls = operations.calls.borrow();
             assert_eq!(calls.len(), if failure == "prepare" { 3 } else { 4 });
             assert_eq!(
-                calls.iter().any(|call| call.starts_with("remote")),
-                failure == "remote"
+                calls.iter().any(|call| call.starts_with("subscription")),
+                failure == "subscription"
             );
             assert!(calls[calls.len() - 2].starts_with("geodata"));
             assert!(calls[calls.len() - 1].starts_with("ui"));

@@ -9,7 +9,7 @@
   <a href="https://github.com/Pectics/mihoto/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Pectics/mihoto"></a>
 </p>
 
-<p align="center">Mihomo CLI client and system service manager for systemd Linux.</p>
+<p align="center">Manage Mihomo as a systemd service on Linux.</p>
 
 <p align="center">
   <a href="#requirements-and-support">Requirements</a> ·
@@ -23,11 +23,11 @@
   <a href="./docs/configuration.md">Docs</a>
 </p>
 
-`mihoto` automates the system-wide lifecycle of [Mihomo](https://github.com/MetaCubeX/mihomo) on Linux hosts:
+`mihoto` installs [Mihomo](https://github.com/MetaCubeX/mihomo), keeps subscriptions up to date, and manages the system service.
 
-- **Idempotent bootstrap (`mihoto init`)**: Installs the Mihomo core, fetches remote `http(s)://` or local `file://` subscriptions, merges local TOML overrides, provisions GeoData and web dashboards, and enables `mihomo.service` alongside `mihoto-update.timer`.
-- **Transactional updates with rollback**: Validates staged configurations with `mihomo -t`, checks `mihomo.service` stability after restart, and restores the previous binary or configuration automatically if health checks fail.
-- **Sparse TOML overrides**: Stores host-specific settings (ports, TUN, DNS, sniffer, listeners) in `/etc/mihoto.toml` while leaving upstream subscription proxies and rules intact.
+- **Setup**: `mihoto init` installs the core, prepares the subscription and optional GeoData and dashboard files, starts and enables `mihomo.service`, and configures the update timer.
+- **Updates and rollback**: `mihoto` validates the configuration before installation. Updates preserve the service's running or stopped state. If a restart fails its health check, `mihoto` restores the previous files.
+- **Local settings**: Set ports, TUN, DNS, and other host-specific options in `/etc/mihoto.toml`. Each subscription refresh reapplies those settings.
 - **Verified releases**: Enforces GitHub Release asset SHA-256 digest verification, build provenance attestations, and atomic binary replacement across installation and self-upgrades.
 
 <p align="center">
@@ -92,13 +92,20 @@ gh attestation verify mihoto-v0.1.3-x86_64-unknown-linux-gnu.tar.gz --repo Pecti
    sudo mihoto init --yes
    ```
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/quickstart-init-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/quickstart-init-light.png">
-    <img alt="Terminal output of sudo mihoto init showing stage-by-stage installation, config validation, and init summary" src="./docs/assets/quickstart-init-light.png" width="800">
-  </picture>
-</p>
+   With just `config_url` set, a first installation ends with the summary below. The new core validates the configuration before installation, so the separate validation step is skipped.
+
+   ```text
+   mihoto: init summary
+     ✓ mihomo binary
+     ✓ subscription config
+     ↷ geodata (geox_url not configured)
+     ↷ web dashboard (`external_ui` path unset)
+     ✓ install binary
+     ↷ config validation (validated before install)
+     ✓ systemd service
+     ✓ service start
+     ✓ update timer
+   ```
 
 2. **Check service health and live logs** (no `sudo` required):
 
@@ -161,23 +168,23 @@ enable = true
 enhanced_mode = "fake-ip"
 ```
 
-After editing `/etc/mihoto.toml`, apply changes without re-downloading the subscription:
+After editing local overrides in `/etc/mihoto.toml`, rebuild the configuration and restart Mihomo.
 
 ```sh
 sudo mihoto apply
 ```
 
-`apply` rebuilds `config.yaml` offline from the last decoded subscription snapshot and the current TOML overrides. Removing a field or section restores the subscription value. Keys added only by that override disappear. Keep local changes in the TOML file because the next rebuild can replace edits to `config.yaml`.
+`apply` rebuilds `config.yaml` offline from the cached subscription and current overrides. Removing an override restores the subscription value or removes the key if the subscription omits it. Keep local edits in TOML because a rebuild can replace edits to `config.yaml`. Run `sudo mihoto update --config` to refresh the subscription after changing `config_url`.
 
-**Upgrading an existing installation?** If the snapshot is missing, `apply` stops before changing the effective configuration, restarting Mihomo, or touching the timer. Run `sudo mihoto update --config` once to fetch the subscription and create the snapshot. With a custom manager file, use `sudo mihoto --config /path/to/mihoto.toml update --config`.
+**Missing subscription snapshot?** Run `sudo mihoto update --config` once to create it. With a custom manager file, use `sudo mihoto --config /path/to/mihoto.toml update --config`. Until the snapshot exists, `apply` leaves the configuration, service, and timer unchanged.
 
 Key configuration rules:
 
-- **Sparse deep merge**: Omitted TOML fields never overwrite subscription values. Present tables merge recursively into `/etc/mihomo/config.yaml`, converting TOML `snake_case` field names to Mihomo's `kebab-case` YAML keys (while preserving user-defined map keys under `hosts`, `dns.nameserver_policy`, `dns.proxy_server_nameserver_policy`, `sniffer.sniff`, and `tuic_server.users`).
+- **Merge rules**: Each TOML table overrides the corresponding subscription fields recursively. Field names change from `snake_case` to `kebab-case`. [User-defined map keys](./docs/configuration.md#mihomo_config-merge-semantics) keep their spelling.
 - **Typo protection vs. forward compatibility**: `strict_config_keys = true` (default) rejects unknown keys in `[mihomo_config]`. Set `strict_config_keys = false` to pass through newly introduced Mihomo settings not yet modeled by `mihoto`.
 - **Remote and local sources**: `config_url` accepts `http(s)://` endpoints (raw YAML or Base64-encoded YAML) and local `file:///absolute/path.yaml` URLs.
 
-See the [Configuration Reference](./docs/configuration.md) for all manager settings, modeled `[mihomo_config]` sections, GeoData modes (`mmdb` vs. `dat`), and Mihomo architecture overrides.
+See the [Configuration Reference](./docs/configuration.md) for all manager settings, modeled `[mihomo_config]` sections, GeoData modes (`mmdb` and `dat`), and Mihomo architecture overrides.
 
 ## Commands
 
@@ -212,17 +219,17 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 
 ## How It Stays Safe
 
-- **Proxy-preserving download phase**: During `mihoto init` and `mihoto update --core`, all network artifacts are downloaded to temporary files *before* `mihomo.service` is stopped, so hosts routing outbound traffic through an already-running Mihomo instance do not lose connectivity mid-update.
-- **Preflight validation and health-checked rollback**: Staged cores must pass `-v` version checks, and merged configurations must pass `mihomo -t -d /etc/mihomo -f <staged-config>` before cutover. After restarting `mihomo.service`, `mihoto` waits through a 5-second health window and verifies both `systemctl is-active` and an unchanged `NRestarts` counter; on failure or crash-loop, `mihoto` restores the backed-up configuration or binary and recovers the prior service state.
-- **Strict permissions and read-only isolation**: Secret-bearing files (`/etc/mihoto.toml` and `/etc/mihomo/config.yaml`) are persisted atomically with `0600` permissions inside `0750` `/etc/mihomo`. Unprivileged inspection commands never create or rewrite configuration files.
+- **Downloads**: `init`, `update --core`, and `update --all` finish downloads while the existing proxy is still available. `update --all` refreshes optional assets before switching the core and configuration.
+- **Validation**: `mihoto` checks the core archive's SHA-256 digest and runs the staged binary with `-v`. Before replacing the core or configuration, it tests the YAML with `mihomo -t`. When installing both together, the new core performs the test.
+- **Recovery**: When `init`, `update`, or `apply` starts or restarts Mihomo, `mihoto` waits five seconds. It then checks that the service is active and that systemd's `NRestarts` counter has not increased. On failure, it restores the affected files (core, configuration, and subscription snapshot) and attempts to recover the previous service state.
+- **File permissions**: `mihoto` writes `/etc/mihoto.toml`, the subscription snapshot, and `config.yaml` atomically with mode `0600`. The two YAML files live under `/etc/mihomo` (`0750`) by default. Read-only commands leave these files untouched.
 - **Serialized changes**: Commands that change system state wait for the same lock at `/run/mihoto.lock`, including updates launched by the timer.
-- **Core and configuration cutover**: When `init` or `update --all` installs a new core, that core validates the staged YAML before any file is replaced. A failed service start restores the previous core, configuration, and subscription snapshot. `update --all` refreshes optional assets before the switch.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/transactional-rollback-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/transactional-rollback-light.svg">
-    <img alt="Two-phase transactional update and 5-second health check rollback workflow in mihoto" src="./docs/assets/transactional-rollback-light.svg" width="840">
+    <img alt="mihoto update --all installing a new core on a running service, with a five-second health check and rollback" src="./docs/assets/transactional-rollback-light.svg" width="840">
   </picture>
 </p>
 
@@ -230,7 +237,7 @@ Global option: `-c, --config <MIHOTO_CONFIG>` (must be an absolute file path; de
 
 ### Update Components and Manage the Timer
 
-Updates preserve the running state of `mihomo.service`. If you stopped the service, Mihoto still validates and installs updates but leaves it stopped, including during rollback. It skips the running-service health check and leaves boot enablement alone. If systemd cannot report the service state, Mihoto aborts before replacing the core or configuration.
+Updates preserve the running state and boot settings of `mihomo.service`. A stopped service stays stopped during updates and rollback, so the health check applies only to a running service. If systemd cannot report the service state, `mihoto` stops before replacing the core or configuration.
 
 | Update | When `mihomo.service` is running |
 | :--- | :--- |
@@ -239,7 +246,7 @@ Updates preserve the running state of `mihomo.service`. If you stopped the servi
 | `mihoto update --all` | Refresh the subscription even when the core is current. Restart once if a core was installed or the effective YAML changed after local overrides. Formatting and comments alone do not trigger a restart. |
 | `mihoto update --ui` or `mihoto update --geodata` | Refresh the selected assets without restarting the service. |
 
-The update summary reports whether Mihoto restarted the service or why it skipped the restart. If a restart fails its health check, recovery can restart the previous installation. Explicit service commands, `init`, and `apply` retain their own startup behavior.
+For core and subscription updates, the summary reports whether the service restarted or why it skipped the restart. Recovery may restart the previous installation. Both `init` and `apply` can start a stopped service.
 
 ```sh
 # Refresh subscription config and apply local overrides (default)
@@ -324,7 +331,7 @@ scripts/check-product-contract.sh
 
 Pull requests and pushes to `main` run one [CI job](https://github.com/Pectics/mihoto/actions/workflows/ci.yml) with Rust checks, tests with and without self-update, and installer and workflow contract checks.
 
-Before publishing a stable or release-candidate tag, the release workflow builds four Linux archives and tests them across 26 distribution containers and two native VMs. Assembly, attestation, and publication wait for the full matrix to pass. To run it without publishing, select [Linux acceptance matrix](https://github.com/Pectics/mihoto/actions/workflows/real-host.yml) in GitHub Actions and enter the commit or tag to test.
+For each stable or release-candidate tag, the release workflow builds four Linux archives and tests them across 26 distribution containers and two native VMs. Assembly, attestation, and publication wait for the full matrix to pass. To run it without publishing, select [Linux acceptance matrix](https://github.com/Pectics/mihoto/actions/workflows/real-host.yml) in GitHub Actions and enter the commit or tag to test.
 
 ## Acknowledgments
 

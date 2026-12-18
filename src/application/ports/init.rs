@@ -28,7 +28,7 @@ pub(crate) trait InitOperations {
         &self,
         backup: Self::InstallBackup,
     ) -> impl Future<Output = Result<()>>;
-    fn ensure_remote_config(
+    fn ensure_subscription_config(
         &self,
         force: bool,
         binary: Option<&mut Self::BinaryHandle>,

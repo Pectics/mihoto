@@ -160,7 +160,7 @@ fn timer_requires_an_explicit_subcommand() {
 }
 
 #[test]
-fn control_is_a_documented_placeholder_without_configuration_or_side_effects() {
+fn control_is_reserved_and_leaves_configuration_untouched() {
     Command::cargo_bin("mihoto")
         .unwrap()
         .args(["control", "--help"])
@@ -177,6 +177,8 @@ fn control_is_a_documented_placeholder_without_configuration_or_side_effects() {
         .env("PATH", dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("not implemented yet"));
+        .stderr(predicate::str::contains(
+            "reserved for Mihomo external-controller operations",
+        ));
     assert!(!config.exists());
 }

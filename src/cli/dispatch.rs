@@ -35,7 +35,7 @@ pub(crate) async fn run() -> Result<()> {
     // Read-only commands deliberately do not load or create the manager configuration.
     match &args.command {
         Some(Commands::Control) => {
-            anyhow::bail!("mihoto control is reserved for external-controller operations; not implemented yet");
+            anyhow::bail!("mihoto control is reserved for Mihomo external-controller operations");
         }
         Some(Commands::Status) => {
             service::run(&SystemService, service::ServiceAction::Status)?;

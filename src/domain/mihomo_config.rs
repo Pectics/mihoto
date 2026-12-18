@@ -7,10 +7,7 @@ use serde_yaml::{Mapping, Value as YamlValue};
 
 type ValueMap = toml::map::Map<String, toml::Value>;
 
-/// Sparse local overrides for Mihomo's non-dynamic configuration.
-///
-/// Every field is optional on purpose: an omitted TOML key does not produce a
-/// YAML patch and therefore leaves the remote configuration untouched.
+/// Local overrides for the subscription YAML. Omitted fields inherit subscription values.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct MihomoConfig {

@@ -653,7 +653,7 @@ mod tests {
         };
         assert!(matches!(
             mihoto
-                .ensure_remote_config(&client, false, Some(&mut handle))
+                .ensure_subscription_config(&client, false, Some(&mut handle))
                 .await
                 .unwrap(),
             (StageStatus::Installed, None)
@@ -885,7 +885,7 @@ esac
 
         let mut staged = mihoto.stage_binary(&archive(&candidate(0))).unwrap();
         mihoto
-            .ensure_remote_config(&Client::new(), true, Some(&mut staged))
+            .ensure_subscription_config(&Client::new(), true, Some(&mut staged))
             .await
             .unwrap();
         assert_eq!(
@@ -1098,7 +1098,7 @@ esac
                 .stage_binary(&archive(&candidate(validation_exit)))
                 .unwrap();
             mihoto
-                .ensure_remote_config(&Client::new(), false, Some(&mut staged))
+                .ensure_subscription_config(&Client::new(), false, Some(&mut staged))
                 .await
                 .unwrap();
             let result = mihoto
